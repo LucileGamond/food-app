@@ -60,6 +60,7 @@ const FEATURES: Record<string, { label: string; modes?: Record<string, string> }
   'suggest-meals': { label: 'Idées de repas' },
   'plan-week': { label: 'Planifier la semaine' },
   'tidy-shopping': { label: 'Liste de courses' },
+  monmarche: { label: 'Mon Marché', modes: { pick: 'Choix du produit' } },
 }
 
 /** Libellé d'une fonction, ou de l'un de ses modes (« Appel » quand elle n'en a pas). */

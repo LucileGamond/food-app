@@ -8,13 +8,19 @@
 //   cart     { email, password }                         → { cart }
 //   fill     { email, password, slotId, lines: [{ id, quantity }] }
 //            → { results: [{ id, status }], interrupted: code | null, cart | null }
+//   pick     { item, candidates: [{ id, name, packaging? }] } → { id: string | null } (départage par le modèle, voir pick.ts)
+//            402 { error, code: 'budget' } si le budget IA du mois est atteint : le modèle n'est pas appelé.
 //
 // Les identifiants Mon Marché arrivent à chaque appel (corps du POST) : la fonction se connecte, fait l'action et oublie
-// le jeton. Ni le corps, ni une erreur, ni une réponse de Mon Marché ne passent au journal.
+// le jeton. Ni le corps, ni une erreur, ni une réponse de Mon Marché ne passent au journal. `pick` ne lit pas ces
+// identifiants : seule action qui appelle le modèle, sa consommation est enregistrée dans llm_usage (mode `pick`).
 
-import { CORS_HEADERS, HttpError, json } from '../_shared/anthropic.ts'
+import { CORS_HEADERS, HttpError, json, MISCONFIGURED } from '../_shared/anthropic.ts'
 import type { SignedInCheck } from '../_shared/auth.ts'
+import type { BudgetCheck } from '../_shared/budget.ts'
+import { trackUsage, type RecordUsage } from '../_shared/usage.ts'
 import { createMonMarcheClient, MonMarcheError, type KeyHolder, type MonMarcheClient, type MonMarcheErrorCode } from './client.ts'
+import { parsePickInput, pickCandidate, type PickInput } from './pick.ts'
 
 export const MAX_LINES = 150
 export const MAX_SLUGS = 30
@@ -25,6 +31,13 @@ export interface Deps {
   constructorKey: KeyHolder
   log?: (message: string, data?: Record<string, unknown>) => void
   createClient?: (deps: Deps) => MonMarcheClient
+  /** Clé du modèle, pour `pick` seulement. */
+  apiKey?: string
+  model?: string
+  /** Fetch des appels au modèle (`fetch` par défaut). */
+  fetchModel?: typeof fetch
+  recordUsage?: RecordUsage
+  checkBudget?: BudgetCheck
 }
 
 interface Credentials {
@@ -37,6 +50,7 @@ type Input =
   | { action: 'products'; slugs: string[] }
   | ({ action: 'slots' | 'usual' | 'cart' } & Credentials)
   | ({ action: 'fill'; slotId: string; lines: { id: string; quantity: number }[] } & Credentials)
+  | ({ action: 'pick' } & PickInput)
 
 const STATUS: Record<MonMarcheErrorCode, number> = {
   credentials: 422,
@@ -52,13 +66,15 @@ export function createHandler(deps: Deps) {
   return async (request: Request): Promise<Response> => {
     if (request.method === 'OPTIONS') return new Response('ok', { headers: CORS_HEADERS })
     if (request.method !== 'POST') return json({ error: 'Méthode non autorisée.' }, 405)
-    if (!(await deps.isSignedIn(request.headers.get('authorization')))) return json({ error: 'Connexion requise.' }, 401)
+    const signedIn = await deps.isSignedIn(request.headers.get('authorization'))
+    if (!signedIn) return json({ error: 'Connexion requise.' }, 401)
     let input: Input
     try {
       input = parseInput(await request.json())
     } catch (error) {
       return json({ error: error instanceof HttpError ? error.message : 'Requête invalide.' }, error instanceof HttpError ? error.status : 400)
     }
+    if (input.action === 'pick') return pick(input, deps, typeof signedIn === 'string' ? signedIn : null)
     const started = Date.now()
     try {
       const body = await run(input, makeClient(deps))
@@ -75,7 +91,35 @@ export function createHandler(deps: Deps) {
   }
 }
 
-async function run(input: Input, client: MonMarcheClient): Promise<unknown> {
+async function pick(input: PickInput, deps: Deps, userId: string | null): Promise<Response> {
+  const started = Date.now()
+  const tracked = trackUsage(deps.fetchModel ?? deps.fetch, deps.model)
+  let ok = false
+  try {
+    const overBudget = await deps.checkBudget?.()
+    if (overBudget) {
+      deps.log?.('départage : budget atteint')
+      return json({ error: overBudget, code: 'budget' }, 402)
+    }
+    if (!deps.apiKey) throw new HttpError(MISCONFIGURED, 500)
+    const id = await pickCandidate(input, { apiKey: deps.apiKey, model: deps.model, fetch: tracked.fetch })
+    ok = true
+    deps.log?.('départage : réussi', { candidates: input.candidates.length, picked: id !== null, ms: Date.now() - started })
+    return json({ id })
+  } catch (error) {
+    if (error instanceof HttpError) {
+      deps.log?.('départage : refusé', { status: error.status, message: error.message })
+      return json({ error: error.message, code: 'model' }, error.status)
+    }
+    deps.log?.('départage : erreur', { error: error instanceof Error ? error.name : typeof error })
+    return json({ error: 'Le départage des produits a échoué.', code: 'model' }, 500)
+  } finally {
+    const total = tracked.total()
+    if (total) await deps.recordUsage?.({ user_id: userId, mode: 'pick', ok, ...total })
+  }
+}
+
+async function run(input: Exclude<Input, { action: 'pick' }>, client: MonMarcheClient): Promise<unknown> {
   switch (input.action) {
     case 'search':
       return { products: await client.searchProducts(input.query) }
@@ -137,6 +181,8 @@ export function parseInput(body: unknown): Input {
       if (lines.length > MAX_LINES) throw new HttpError(`${MAX_LINES} articles au plus.`, 413)
       return { action: 'fill', ...creds, slotId, lines: lines.map(line) }
     }
+    case 'pick':
+      return { action: 'pick', ...parsePickInput(raw) }
     default:
       throw new HttpError('Action inconnue.', 400)
   }
