@@ -1,4 +1,4 @@
-import { ArrowLeft, CheckCheck, MoreHorizontal, Pencil, SearchX, ShoppingBasket, Trash2 } from 'lucide-react'
+import { ArrowLeft, CheckCheck, MoreHorizontal, Pencil, SearchX, ShoppingBasket, ShoppingCart, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -9,6 +9,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { EmptyState } from '@/components/EmptyState'
 import { ItemDialog } from '@/components/shopping/ItemDialog'
 import { ListNameDialog } from '@/components/shopping/ListNameDialog'
+import { MonMarcheDialog } from '@/components/shopping/MonMarcheDialog'
 import { QuickAddBar } from '@/components/shopping/QuickAddBar'
 import { ShoppingItemRow } from '@/components/shopping/ShoppingItemRow'
 import { SkippedPanel } from '@/components/shopping/SkippedPanel'
@@ -25,7 +26,7 @@ type DialogState =
   | { kind: 'none' }
   | { kind: 'edit'; item: ShoppingItem }
   | { kind: 'deleteItem'; item: ShoppingItem }
-  | { kind: 'rename' | 'deleteList' | 'clear' }
+  | { kind: 'rename' | 'deleteList' | 'clear' | 'monmarche' }
 
 export function ShoppingListPage() {
   const { id = '' } = useParams()
@@ -115,6 +116,10 @@ export function ShoppingListPage() {
             {progress.total === 0 ? 'Liste vide' : `${listProgress(progress)} dans le caddie`}
           </p>
         </div>
+        <div className="flex shrink-0 items-center gap-1">
+        <Button variant="outline" disabled={groups.length === 0} onClick={() => setDialog({ kind: 'monmarche' })} aria-label="Remplir mon panier Mon Marché">
+          <ShoppingCart aria-hidden /> Mon Marché
+        </Button>
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="ghost" size="icon-lg" aria-label="Actions sur la liste" />}>
             <MoreHorizontal />
@@ -128,6 +133,7 @@ export function ShoppingListPage() {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        </div>
       </div>
 
       <div className="sticky top-14 z-20 -mx-4 border-b bg-page/95 px-4 py-3 backdrop-blur md:top-0 md:mx-0 md:rounded-2xl md:border md:bg-background/95 md:px-4 md:shadow-xs">
@@ -196,6 +202,12 @@ export function ShoppingListPage() {
         onOpenChange={(open) => !open && close()}
         onSubmit={list.update}
         onDelete={(item) => setDialog({ kind: 'deleteItem', item })}
+      />
+
+      <MonMarcheDialog
+        open={dialog.kind === 'monmarche'}
+        onOpenChange={(open) => !open && close()}
+        items={list.items.filter((item) => !item.checked)}
       />
 
       <ListNameDialog

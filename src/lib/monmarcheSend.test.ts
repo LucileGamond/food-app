@@ -1,0 +1,375 @@
+import type { MmProduct } from './monmarcheMatch'
+import {
+  deadlineLabel,
+  euros,
+  fillLines,
+  findCandidates,
+  habitualSlot,
+  memoryRows,
+  needsReview,
+  parseFillResult,
+  parseProducts,
+  parseSearch,
+  parseSlots,
+  planCart,
+  prepareLines,
+  slotHabit,
+  slotLabel,
+  summarize,
+  toProduct,
+  type MemorizedProduct,
+  type PreparedLine,
+  type SearchDeps,
+} from './monmarcheSend'
+import type { ShoppingItem } from './shopping'
+
+const item = (overrides: Partial<ShoppingItem>): ShoppingItem => ({
+  id: 'x',
+  list_id: 'l1',
+  name: 'x',
+  quantity: null,
+  unit: null,
+  aisle: 'AUTRE',
+  checked: false,
+  position: 0,
+  ...overrides,
+})
+
+const product = (id: string, overrides: Partial<MmProduct> = {}): MmProduct => ({
+  id,
+  slug: `${id}-slug`,
+  name: id,
+  origin: 'France',
+  enabled: true,
+  itemPrice: 300,
+  itemDefinition: { type: 'pieceWeight', weight: { value: 1, unit: 'kg' } },
+  ...overrides,
+})
+
+/** Recherche simulée : un catalogue de produits par mot recherché. */
+function deps(
+  catalog: Record<string, MmProduct[]>,
+  pick: SearchDeps['pick'] = vi.fn(async () => null),
+): SearchDeps & { products: ReturnType<typeof vi.fn> } {
+  const bySlug = new Map(
+    Object.values(catalog)
+      .flat()
+      .map((p) => [p.slug!, p]),
+  )
+  return {
+    search: vi.fn(async (q: string) => (catalog[q] ?? []).map((p) => ({ slug: p.slug!, name: p.name }))),
+    products: vi.fn(async (slugs: string[]) => slugs.map((s) => bySlug.get(s) ?? null)),
+    pick,
+  }
+}
+
+const memo = (key: string, p: MmProduct): MemorizedProduct => ({
+  product_key: key,
+  mm_product_id: p.id,
+  mm_slug: p.slug!,
+  mm_label: p.name,
+})
+
+describe('lecture des réponses', () => {
+  it('garde les résultats de recherche complets', () => {
+    expect(parseSearch({ products: [{ slug: 'a', name: 'A' }, { slug: '', name: 'B' }, { name: 'C' }, 'x'] })).toEqual([
+      { slug: 'a', name: 'A' },
+    ])
+    expect(parseSearch(null)).toEqual([])
+  })
+
+  it('convertit un détail produit', () => {
+    expect(
+      toProduct({
+        id: 'p1',
+        slug: 'pommes',
+        name: 'Pommes',
+        origin: 'France',
+        enabled: true,
+        itemPrice: 359,
+        weightPrice: { weight: 0.75, unitPrice: 479, unit: 'kg' },
+        itemDefinition: { type: 'pieceWeight', weight: { value: 0.75, unit: 'kg' } },
+        packSize: 2,
+      }),
+    ).toEqual({
+      id: 'p1',
+      slug: 'pommes',
+      name: 'Pommes',
+      origin: 'France',
+      enabled: true,
+      itemPrice: 359,
+      weightPrice: { weight: 0.75, unitPrice: 479, unit: 'kg' },
+      itemDefinition: { type: 'pieceWeight', weight: { value: 0.75, unit: 'kg' } },
+      packSize: 2,
+    })
+  })
+
+  it('tolère les champs absents ou mal formés', () => {
+    expect(
+      toProduct({ id: 'p1', name: 'Sel', enabled: false, weightPrice: { unitPrice: null }, itemDefinition: { type: 'piece', weight: {} } }),
+    ).toEqual({
+      id: 'p1',
+      name: 'Sel',
+      slug: undefined,
+      origin: null,
+      enabled: false,
+      itemPrice: undefined,
+      weightPrice: null,
+      itemDefinition: { type: 'piece' },
+      packSize: undefined,
+    })
+    expect(toProduct({ id: 'p1' })).toBeNull()
+    expect(parseProducts({ products: [null, { id: 'a', name: 'A' }] }).map((p) => p?.id ?? null)).toEqual([null, 'a'])
+    expect(toProduct({ id: 'a', name: 'A', itemDefinition: null })?.itemDefinition).toBeUndefined()
+  })
+
+  it('trie les créneaux complets par date', () => {
+    expect(
+      parseSlots({
+        slots: [
+          { id: 'b', from: 20, to: 30, orderUntil: 10 },
+          { id: 'a', from: 10, to: 20, orderUntil: 5 },
+          { id: 'c', from: 1 },
+        ],
+      }).map((s) => s.id),
+    ).toEqual(['a', 'b'])
+    expect(parseSlots({})).toEqual([])
+  })
+
+  it('lit le résultat de l’envoi', () => {
+    expect(
+      parseFillResult({
+        results: [{ id: 'a', status: 'added' }, { id: 'b', status: 'bizarre' }, {}],
+        interrupted: 'session',
+        cart: { net: 1234, shipping: 'x', minOrderAmountReached: true },
+      }),
+    ).toEqual({
+      results: [{ id: 'a', status: 'added' }],
+      interrupted: 'session',
+      cart: { net: 1234, shipping: null, minOrderAmountReached: true },
+    })
+    expect(parseFillResult({ results: [], interrupted: null, cart: { minOrderAmountReached: 'oui' } })).toEqual({
+      results: [],
+      interrupted: null,
+      cart: { net: null, shipping: null, minOrderAmountReached: null },
+    })
+    expect(parseFillResult(undefined)).toEqual({ results: [], interrupted: null, cart: null })
+  })
+})
+
+describe('findCandidates', () => {
+  it('ne cherche pas plus loin sans résultat', async () => {
+    const d = deps({})
+    expect(await findCandidates('licorne', [], d)).toEqual({ ranked: [], pickFailed: false })
+    expect(d.products).not.toHaveBeenCalled()
+  })
+
+  it('classe les candidats lus en détail, sans les indisponibles ni les introuvables', async () => {
+    const espagne = product('espagne', { origin: 'Espagne' })
+    const france = product('france')
+    const off = product('off', { enabled: false })
+    const d = deps({ tomate: [espagne, off, france] })
+    d.products.mockImplementation(async (slugs: string[]) =>
+      slugs.map((s) => (s === 'off-slug' ? off : s === 'france-slug' ? { ...france, slug: undefined } : espagne)),
+    )
+    const { ranked } = await findCandidates('tomate', [], d)
+    expect(ranked.map((p) => [p.id, p.slug])).toEqual([
+      ['france', 'france-slug'],
+      ['espagne', 'espagne-slug'],
+    ])
+  })
+
+  it('lit au plus 5 résultats', async () => {
+    const many = Array.from({ length: 8 }, (_, i) => product(`p${i}`, { itemPrice: 100 + i }))
+    const d = deps({ riz: many })
+    await findCandidates('riz', [], d)
+    expect(d.products).toHaveBeenCalledWith(['p0-slug', 'p1-slug', 'p2-slug', 'p3-slug', 'p4-slug'])
+  })
+
+  it('fait départager une égalité par l’IA, le gagnant passe en tête', async () => {
+    const a = product('a', { name: 'Lait demi-écrémé' })
+    const b = product('b', { name: 'Lait entier', itemDefinition: { type: 'pieceWeight', weight: { value: 1, unit: 'l' } }, packSize: 6 })
+    const c = product('c', { packSize: 3, itemDefinition: { type: 'piece' } })
+    const pick = vi.fn(async () => 'b')
+    const { ranked } = await findCandidates('lait entier', [], deps({ 'lait entier': [a, b, c] }, pick))
+    expect(ranked.map((p) => p.id)).toEqual(['b', 'a', 'c'])
+    expect(pick).toHaveBeenCalledWith('lait entier', [
+      { id: 'a', name: 'Lait demi-écrémé', packaging: '1 kg' },
+      { id: 'b', name: 'Lait entier', packaging: '1 l × 6' },
+      { id: 'c', name: 'c', packaging: '3 pièces' },
+    ])
+  })
+
+  it('garde l’ordre si l’IA ne choisit aucun candidat connu', async () => {
+    const a = product('a', { itemDefinition: { type: 'piece' } })
+    const b = product('b', { itemDefinition: { type: 'piece' } })
+    const { ranked, pickFailed } = await findCandidates(
+      'x',
+      [],
+      deps(
+        { x: [a, b] },
+        vi.fn(async () => 'inconnu'),
+      ),
+    )
+    expect(ranked.map((p) => p.id)).toEqual(['a', 'b'])
+    expect(pickFailed).toBe(false)
+  })
+
+  it('garde le premier candidat si le départage échoue (budget)', async () => {
+    const a = product('a')
+    const b = product('b')
+    const pick = vi.fn(async () => {
+      throw new Error('budget')
+    })
+    expect(await findCandidates('x', [], deps({ x: [a, b] }, pick))).toMatchObject({ pickFailed: true, ranked: [a, b] })
+  })
+
+  it('ne départage pas un candidat seul en tête', async () => {
+    const pick = vi.fn(async () => null)
+    await findCandidates('x', ['b'], deps({ x: [product('a'), product('b')] }, pick))
+    expect(pick).not.toHaveBeenCalled()
+  })
+})
+
+describe('prepareLines', () => {
+  const tomates = item({ id: 'i1', name: 'Tomates', quantity: 500, unit: 'g' })
+  const lait = item({ id: 'i2', name: 'Lait', quantity: 1, unit: 'l' })
+  const licorne = item({ id: 'i3', name: 'Licorne' })
+
+  it('envoie sans revue un produit mémorisé disponible', async () => {
+    const t = product('t')
+    const d = deps({ Tomates: [product('autre')] })
+    d.products.mockResolvedValueOnce([{ ...t, slug: undefined }])
+    const progress = vi.fn()
+    const { lines } = await prepareLines([tomates], [memo('tomate', t)], [], d, progress)
+    expect(lines[0]).toMatchObject({ kind: 'memorized', choice: { id: 't', slug: 't-slug' }, remember: false })
+    expect(needsReview(lines[0])).toBe(false)
+    expect(d.search).not.toHaveBeenCalled()
+    expect(progress).toHaveBeenCalledWith(1)
+  })
+
+  it('propose un remplaçant si le produit mémorisé est indisponible ou introuvable', async () => {
+    const old = product('old', { enabled: false })
+    const neu = product('neu')
+    const d = deps({ Tomates: [neu], Lait: [neu] })
+    d.products.mockResolvedValueOnce([old]).mockResolvedValueOnce([neu]).mockResolvedValueOnce([null])
+    const { lines } = await prepareLines([tomates, lait], [memo('tomate', old), memo('lait', product('gone'))], [], d)
+    expect(lines.map((l) => [l.kind, l.choice?.id, l.remember])).toEqual([
+      ['replacement', 'neu', false],
+      ['replacement', 'neu', false],
+    ])
+    expect(needsReview(lines[0])).toBe(true)
+  })
+
+  it('propose un nouveau produit à mémoriser, ou signale un article introuvable', async () => {
+    const l = product('lait')
+    const { lines, pickFailed } = await prepareLines([lait, licorne], [], [], deps({ Lait: [l] }))
+    expect(lines.map((x) => [x.kind, x.choice?.id ?? null, x.remember])).toEqual([
+      ['new', 'lait', true],
+      ['not_found', null, false],
+    ])
+    expect(pickFailed).toBe(false)
+  })
+
+  it('remonte l’échec du départage', async () => {
+    const pick = vi.fn(async () => {
+      throw new Error('402')
+    })
+    const { pickFailed } = await prepareLines([lait], [], [], deps({ Lait: [product('a'), product('b')] }, pick))
+    expect(pickFailed).toBe(true)
+  })
+})
+
+describe('envoi et récap', () => {
+  const sachet = product('farine', { itemDefinition: { type: 'pieceWeight', weight: { value: 1, unit: 'kg' } } })
+  const line = (id: string, overrides: Partial<PreparedLine>): PreparedLine => ({
+    item: item({ id, name: id, quantity: 300, unit: 'g' }),
+    key: id,
+    kind: 'new',
+    memorized: null,
+    candidates: [],
+    choice: sachet,
+    remember: true,
+    ...overrides,
+  })
+
+  it('mémorise seulement les choix à retenir qui ont un slug', () => {
+    expect(
+      memoryRows([
+        line('farine', {}),
+        line('b', { remember: false }),
+        line('c', { choice: { ...sachet, slug: undefined } }),
+        line('d', { choice: null }),
+      ]),
+    ).toEqual([{ product_key: 'farine', mm_product_id: 'farine', mm_slug: 'farine-slug', mm_label: 'farine' }])
+  })
+
+  it('additionne deux articles vers le même produit, arrondi au-dessus', () => {
+    const cart = planCart([
+      line('a', {}),
+      line('b', { item: item({ id: 'b', name: 'b', quantity: 800, unit: 'g' }) }),
+      line('c', { choice: null }),
+    ])
+    expect(cart).toHaveLength(1)
+    expect(cart[0].itemIds).toEqual(['a', 'b'])
+    expect(fillLines(cart)).toEqual([{ id: 'farine', quantity: 2 }])
+  })
+
+  it('résume ce qui est parti, ce qui manque et pourquoi', () => {
+    const sel = product('sel', { itemDefinition: { type: 'pieceWeight', weight: { value: 1, unit: 'kg' } } })
+    const lait = product('lait', { itemDefinition: { type: 'piece' } })
+    const beurre = product('beurre', { itemDefinition: { type: 'piece' } })
+    const lines = [
+      line('farine', { kind: 'replacement', memorized: memo('farine', product('old')) }),
+      line('sel', { choice: sel, item: item({ id: 'sel', name: 'Sel', quantity: 1, unit: 'pincée' }) }),
+      line('lait', { choice: lait, item: item({ id: 'lait', name: 'Lait', quantity: 1 }) }),
+      line('beurre', { choice: beurre, item: item({ id: 'beurre', name: 'Beurre', quantity: 1 }) }),
+      line('licorne', { kind: 'not_found', choice: null }),
+      line('ecarte', { choice: null }),
+      line('remplace-rate', { kind: 'replacement', choice: lait, item: item({ id: 'rr', name: 'Lait bio', quantity: 1 }) }),
+    ]
+    const cart = planCart(lines)
+    const summary = summarize(lines, cart, {
+      results: [
+        { id: 'farine', status: 'added' },
+        { id: 'sel', status: 'added' },
+        { id: 'lait', status: 'unavailable' },
+      ],
+      interrupted: 'session',
+      cart: null,
+    })
+    expect(summary.added.map((c) => c.product.id)).toEqual(['farine', 'sel'])
+    expect(summary.notAdded).toEqual([
+      { name: 'licorne', reason: 'not_found' },
+      { name: 'ecarte', reason: 'skipped' },
+      { name: 'Lait', reason: 'unavailable' },
+      { name: 'Lait bio', reason: 'unavailable' },
+      { name: 'Beurre', reason: 'not_sent' },
+    ])
+    expect(summary.replacements).toEqual([{ name: 'farine', product: 'farine' }])
+    expect(summary.adjusted.map((c) => [c.product.id, c.quantity.flag, c.quantity.rounded])).toEqual([
+      ['farine', null, true],
+      ['sel', 'unit_mismatch', false],
+    ])
+  })
+})
+
+describe('créneaux et montants', () => {
+  // Dimanche 29 novembre 2026, 8 h – 10 h à Paris (UTC+1).
+  const sunday29 = { id: 's1', from: Date.UTC(2026, 10, 29, 7), to: Date.UTC(2026, 10, 29, 9), orderUntil: Date.UTC(2026, 10, 28, 20) }
+  const nextSunday = { ...sunday29, id: 's2', from: sunday29.from + 7 * 86_400_000, to: sunday29.to + 7 * 86_400_000 }
+  const monday = { ...sunday29, id: 's3', from: sunday29.from + 86_400_000 }
+
+  it('retrouve le créneau habituel au même jour et à la même heure', () => {
+    expect(slotHabit(sunday29)).toBe(slotHabit(nextSunday))
+    expect(habitualSlot([monday, nextSunday], slotHabit(sunday29))?.id).toBe('s2')
+    expect(habitualSlot([monday], slotHabit(sunday29))).toBeNull()
+    expect(habitualSlot([sunday29], null)).toBeNull()
+  })
+
+  it('formate créneaux, heure limite et montants en français', () => {
+    expect(slotLabel(sunday29)).toBe('dim. 29 nov. · 08:00 – 10:00')
+    expect(deadlineLabel(sunday29.orderUntil)).toBe('samedi 28 novembre à 21:00')
+    expect(euros(1234)).toBe('12,34 €')
+  })
+})
