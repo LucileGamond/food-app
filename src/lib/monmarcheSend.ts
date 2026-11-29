@@ -1,7 +1,7 @@
 // Envoi d'une liste de courses vers le panier Mon Marché : lecture des réponses de la fonction monmarche,
 // préparation des lignes (produit mémorisé, nouveau, remplaçant, introuvable), lignes à mettre au panier et récap.
 
-import { cartLines, rankCandidates, type CartLine, type MmItemDefinition, type MmProduct } from './monmarcheMatch'
+import { cartLines, cartQuantity, comparablePrice, rankCandidates, type CartLine, type CartQuantity, type MmItemDefinition, type MmProduct } from './monmarcheMatch'
 import { productKey, type ShoppingItem } from './shopping'
 
 export interface MmCredentials {
@@ -12,6 +12,11 @@ export interface MmCredentials {
 export interface MmSearchHit {
   slug: string
   name: string
+  bio?: boolean
+  labelRouge?: boolean
+  antiGaspi?: boolean
+  producer?: string | null
+  image?: string | null
 }
 
 export interface MmSlot {
@@ -61,9 +66,22 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 
 export function parseSearch(data: unknown): MmSearchHit[] {
   return list(obj(data).products).flatMap((p) => {
-    const slug = str(obj(p).slug)
-    const name = str(obj(p).name)
-    return slug && name ? [{ slug, name }] : []
+    const hit = obj(p)
+    const slug = str(hit.slug)
+    const name = str(hit.name)
+    if (!slug || !name) return []
+    const image = str(hit.image)
+    return [
+      {
+        slug,
+        name,
+        bio: hit.bio === true,
+        labelRouge: hit.labelRouge === true,
+        antiGaspi: hit.antiGaspi === true,
+        producer: str(hit.producer),
+        image: image?.startsWith('https://') ? image : null,
+      },
+    ]
   })
 }
 
@@ -94,6 +112,7 @@ export function toProduct(raw: unknown): MmProduct | null {
     weightPrice: unitPrice !== null && unit ? { weight: num(wp.weight) ?? 0, unitPrice, unit } : null,
     itemDefinition,
     packSize: num(p.packSize) ?? undefined,
+    availableQuantity: num(p.availableQuantity) ?? undefined,
   }
 }
 
@@ -166,7 +185,7 @@ export interface SearchDeps {
 }
 
 /** Résultats de recherche lus en détail pour chaque article : assez pour choisir, peu d'appels. */
-export const CANDIDATES_PER_ITEM = 5
+export const CANDIDATES_PER_ITEM = 8
 
 export interface Candidates {
   ranked: MmProduct[]
@@ -188,7 +207,12 @@ export async function findCandidates(name: string, usualIds: readonly string[], 
   const hits = (await deps.search(name)).slice(0, CANDIDATES_PER_ITEM)
   if (hits.length === 0) return { ranked: [], pickFailed: false }
   const details = await deps.products(hits.map((h) => h.slug))
-  const products = details.flatMap((p, i) => (p ? [{ ...p, slug: p.slug ?? hits[i].slug }] : []))
+  const products = details.flatMap((p, i) => {
+    if (!p) return []
+    const hit = hits[i]
+    const { bio, labelRouge, antiGaspi, producer, image } = hit
+    return [{ ...p, slug: p.slug ?? hit.slug, bio, labelRouge, antiGaspi, producer, image }]
+  })
   const { ranked, tied } = rankCandidates(products, usualIds)
   const order = ranked.map((c) => c.product)
   if (tied.length < 2) return { ranked: order, pickFailed: false }
@@ -397,4 +421,58 @@ export function euros(cents: number): string {
     style: 'currency',
     currency: 'EUR',
   }).format(cents / 100)
+}
+
+// ---------------------------------------------------------------------------
+// Choix d'un produit à la revue
+
+/** Alternatives affichées sous le produit retenu ; les suivantes sont dans « Autres produits ». */
+export const ALTERNATIVES_SHOWN = 3
+
+/**
+ * Retient un autre candidat : il passe en tête et le produit qu'il remplace devient la première alternative,
+ * les autres gardent leur ordre.
+ */
+export function chooseCandidate(line: Pick<PreparedLine, 'candidates' | 'choice'>, productId: string): Pick<PreparedLine, 'candidates' | 'choice'> {
+  const chosen = line.candidates.find((p) => p.id === productId)
+  if (!chosen) return line
+  const previous = line.choice && line.choice.id !== chosen.id ? line.choice : null
+  const rest = line.candidates.filter((p) => p.id !== chosen.id && p.id !== previous?.id)
+  return { candidates: [chosen, ...(previous ? [previous] : []), ...rest], choice: chosen }
+}
+
+/** Bio d'après la recherche ; à défaut (produit relu par son slug), d'après le nom. */
+export const isBio = (product: MmProduct) => product.bio ?? /\bbio\b/i.test(product.name)
+
+export interface ProductFacts {
+  /** Prix d'une unité vendue. */
+  price: string | null
+  /** Prix au kilo, au litre ou à la pièce, quand il diffère du prix de l'unité. */
+  unitPrice: string | null
+  packaging: string | null
+  quantity: CartQuantity
+  /** Prix des unités envoyées. */
+  total: string | null
+  /** Stock restant quand il ne couvre pas la quantité envoyée. */
+  lowStock: number | null
+}
+
+const BASE_UNIT: Readonly<Record<string, string>> = { kg: 'kg', g: 'kg', l: 'l', cl: 'l', ml: 'l' }
+
+/** Ce qu'il faut savoir d'un produit pour un article : prix, conditionnement, quantité envoyée, stock. */
+export function productFacts(product: MmProduct, item: Pick<ShoppingItem, 'quantity' | 'unit'>): ProductFacts {
+  const quantity = cartQuantity([{ quantity: item.quantity, unit: item.unit }], product)
+  const compared = comparablePrice(product)
+  const base = product.weightPrice ? BASE_UNIT[product.weightPrice.unit] : undefined
+  const unitPrice = compared?.basis === 'weight' && base ? `${euros(compared.cents)}/${base}` : null
+  const price = product.itemPrice !== undefined ? euros(product.itemPrice) : null
+  const stock = product.availableQuantity
+  return {
+    price,
+    unitPrice,
+    packaging: packaging(product) ?? null,
+    quantity,
+    total: product.itemPrice !== undefined ? euros(product.itemPrice * quantity.quantity) : null,
+    lowStock: stock !== undefined && stock < quantity.quantity ? stock : null,
+  }
 }

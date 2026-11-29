@@ -140,8 +140,13 @@ describe('MonMarcheDialog', () => {
     expect(within(review).getByText('Introuvable')).toBeInTheDocument()
     expect(within(review).getByText('Aucun produit trouvé : pas envoyé.')).toBeInTheDocument()
     // Lait : à origine différente, la brique française passe avant la bouteille habituelle belge.
-    expect(screen.getByLabelText('Produit pour Lait')).toHaveValue('brique')
-    await user.selectOptions(screen.getByLabelText('Produit pour Lait'), 'bouteille')
+    expect(screen.getByRole('group', { name: 'Produit pour Lait' })).toHaveTextContent('Lait entier 1 l')
+    await user.click(screen.getByRole('button', { name: 'Alternatives (1) pour Lait' }))
+    await user.click(screen.getByRole('button', { name: 'Choisir « Lait bouteille » pour Lait' }))
+    expect(screen.getByRole('group', { name: 'Produit pour Lait' })).toHaveTextContent('Lait bouteille')
+    expect(screen.queryByRole('list', { name: 'Alternatives pour Lait' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Alternatives (1) pour Lait' }))
+    expect(screen.getByRole('list', { name: 'Alternatives pour Lait' })).toHaveTextContent('Lait entier 1 l')
 
     await user.click(screen.getByRole('button', { name: 'Envoyer 3 articles' }))
     expect(await screen.findByText('2 produits ajoutés au panier.')).toBeInTheDocument()
@@ -172,7 +177,7 @@ describe('MonMarcheDialog', () => {
     await toReview(user)
     expect(screen.getByText('Le départage automatique n’a pas pu se faire : vérifie les propositions.')).toBeInTheDocument()
 
-    await user.selectOptions(screen.getByLabelText('Produit pour Farine'), '')
+    await user.click(screen.getByRole('button', { name: 'Ne pas envoyer Farine' }))
     expect(screen.getAllByRole('checkbox', { name: 'Toujours prendre ce produit' })).toHaveLength(1)
     await user.click(screen.getByRole('checkbox', { name: 'Toujours prendre ce produit' }))
     await user.click(screen.getByRole('button', { name: 'Envoyer 1 article' }))
@@ -184,7 +189,7 @@ describe('MonMarcheDialog', () => {
   it('désactive l’envoi quand plus rien ne part', async () => {
     const { user } = setup([FARINE])
     await toReview(user)
-    await user.selectOptions(screen.getByLabelText('Produit pour Farine'), '')
+    await user.click(screen.getByRole('button', { name: 'Ne pas envoyer Farine' }))
     expect(screen.getByRole('button', { name: 'Rien à envoyer' })).toBeDisabled()
   })
 
@@ -199,16 +204,83 @@ describe('MonMarcheDialog', () => {
     await user.click(await screen.findByRole('button', { name: /dim\. 29 nov\./ }))
     expect(await screen.findByText('Tous les produits sont déjà connus et disponibles.')).toBeInTheDocument()
     await user.click(screen.getByText('1 produit habituel'))
-    await user.click(screen.getByRole('button', { name: 'Changer le produit de Farine' }))
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Farine bio (France)' })).toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: 'Changer le produit de Farine' })).not.toBeInTheDocument()
-    await user.selectOptions(screen.getByLabelText('Farine'), 'farine-bio')
+    await user.click(screen.getByRole('button', { name: 'Alternatives pour Farine' }))
+    const alternatives = await screen.findByRole('list', { name: 'Alternatives pour Farine' })
+    expect(alternatives).toHaveTextContent('Farine bio')
+    expect(api.monmarche.search).toHaveBeenCalledWith('Farine')
+    await user.click(within(alternatives).getByRole('button', { name: 'Choisir « Farine bio » pour Farine' }))
+    expect(screen.getByRole('group', { name: 'Produit pour Farine' })).toHaveTextContent('Farine bio')
+    expect(screen.getByRole('button', { name: 'Alternatives (1) pour Farine' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Envoyer 1 article' }))
     await waitFor(() =>
       expect(api.monmarche.memorize).toHaveBeenCalledWith([
         { product_key: 'farine', mm_product_id: 'farine-bio', mm_slug: 'farine-bio-slug', mm_label: 'Farine bio' },
       ]),
     )
+  })
+
+  it('montre 3 alternatives au plus, le reste dans « Autres produits », et toutes les infos du produit', async () => {
+    const { api, user } = setup([item({ id: 'citron', name: 'Citron', quantity: 3 })])
+    const citrons = Array.from({ length: 6 }, (_, i) => product(`c${i}`, { name: `Citron ${i}`, itemPrice: 100 + i, itemDefinition: { type: 'piece' } }))
+    citrons[0] = {
+      ...citrons[0],
+      producer: 'Biofrais',
+      bio: true,
+      labelRouge: true,
+      antiGaspi: true,
+      image: 'https://img.test/c0.jpg',
+      availableQuantity: 2,
+    }
+    withCatalog(api, { Citron: citrons })
+    api.monmarche.search.mockImplementation(async () =>
+      citrons.map((p) => ({ slug: p.slug!, name: p.name, bio: p.bio, labelRouge: p.labelRouge, antiGaspi: p.antiGaspi, producer: p.producer, image: p.image })),
+    )
+    await toReview(user)
+
+    const shown = screen.getByRole('group', { name: 'Produit pour Citron' })
+    expect(shown).toHaveTextContent('Citron 0')
+    for (const text of ['Bio', 'Label rouge', 'Anti-gaspi', 'France · Biofrais', 'Envoyé : 3 ×', 'Plus que 2 en stock']) {
+      expect(shown).toHaveTextContent(text)
+    }
+    expect(shown.querySelector('img')).toHaveAttribute('src', 'https://img.test/c0.jpg')
+
+    await user.click(screen.getByRole('button', { name: 'Alternatives (5) pour Citron' }))
+    expect(within(screen.getByRole('list', { name: 'Alternatives pour Citron' })).getAllByRole('listitem')).toHaveLength(3)
+    expect(screen.queryByRole('list', { name: 'Autres produits pour Citron' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Autres produits (2)' }))
+    const more = screen.getByRole('list', { name: 'Autres produits pour Citron' })
+    expect(more).toHaveTextContent('Citron 4')
+    await user.click(within(more).getByRole('button', { name: 'Choisir « Citron 5 » pour Citron' }))
+
+    expect(screen.getByRole('group', { name: 'Produit pour Citron' })).toHaveTextContent('Citron 5')
+    await user.click(screen.getByRole('button', { name: 'Alternatives (5) pour Citron' }))
+    const alternatives = within(screen.getByRole('list', { name: 'Alternatives pour Citron' })).getAllByRole('listitem')
+    expect(alternatives.map((li) => li.querySelector('p')?.textContent)).toEqual(['Citron 0', 'Citron 1', 'Citron 2'])
+  })
+
+  it('reprend un article écarté', async () => {
+    const { api, user } = setup([FARINE])
+    await toReview(user)
+    await user.click(screen.getByRole('button', { name: 'Ne pas envoyer Farine' }))
+    expect(screen.getByText('Pas envoyé.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rien à envoyer' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Envoyer Farine' }))
+    expect(screen.queryByText('Pas envoyé.')).not.toBeInTheDocument()
+    api.monmarche.fill.mockResolvedValue({ results: [{ id: 'sachet-farine', status: 'added' }], interrupted: null, cart: null })
+    await user.click(screen.getByRole('button', { name: 'Envoyer 1 article' }))
+    await screen.findByText('1 produit ajouté au panier.')
+  })
+
+  it('dit quand il n’y a aucune autre proposition pour un produit habituel', async () => {
+    const { api, user } = setup([FARINE])
+    api.monmarche.memorized.mockResolvedValue([
+      { product_key: 'farine', mm_product_id: 'sachet-farine', mm_slug: 'sachet-farine-slug', mm_label: 'Farine T55 1 kg' },
+    ])
+    await signIn(user)
+    await user.click(await screen.findByRole('button', { name: /dim\. 29 nov\./ }))
+    await user.click(await screen.findByText('1 produit habituel'))
+    await user.click(screen.getByRole('button', { name: 'Alternatives pour Farine' }))
+    expect(await screen.findByText('Aucune autre proposition disponible.')).toBeInTheDocument()
   })
 
   it('n’ajoute rien si le créneau a été pris entre-temps : retour aux créneaux', async () => {

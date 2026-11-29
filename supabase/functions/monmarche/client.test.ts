@@ -187,16 +187,41 @@ describe('searchProducts', () => {
     response: {
       results: [
         { value: 'Tomate ronde', data: { id: 'tomate-ronde', price: 4.99 } },
+        {
+          value: 'Citron BIO',
+          data: {
+            id: 'citron-bio',
+            is_bio: true,
+            is_label_rouge: true,
+            is_antigaspi: true,
+            fournisseur: 'Biofrais (FL)',
+            image_url: 'https://res.cloudinary.com/citron.jpg',
+          },
+        },
+        { value: 'Photo http', data: { id: 'photo-http', image_url: 'http://exemple.test/a.jpg' } },
         { value: 'Sans slug', data: {} },
         { data: { id: 'sans-nom' } },
       ],
     },
   }
 
-  it('cherche sur Constructor.io sans connexion et ne garde ni le prix ni les autres champs', async () => {
+  it('cherche sur Constructor.io sans connexion, garde labels, fournisseur et photo https, pas le prix', async () => {
     const doFetch = fakeFetch(on('GET', `${SEARCH_URL}/search/`, () => ok(results)))
     const found = await client(doFetch).searchProducts('tomate cerise', 5)
-    expect(found).toEqual([{ slug: 'tomate-ronde', name: 'Tomate ronde' }])
+    const plain = { bio: false, labelRouge: false, antiGaspi: false, producer: null, image: null }
+    expect(found).toEqual([
+      { slug: 'tomate-ronde', name: 'Tomate ronde', ...plain },
+      {
+        slug: 'citron-bio',
+        name: 'Citron BIO',
+        bio: true,
+        labelRouge: true,
+        antiGaspi: true,
+        producer: 'Biofrais (FL)',
+        image: 'https://res.cloudinary.com/citron.jpg',
+      },
+      { slug: 'photo-http', name: 'Photo http', ...plain },
+    ])
     const [url, init] = doFetch.mock.calls[0]
     const parsed = new URL(String(url))
     expect(parsed.pathname).toBe('/search/tomate%20cerise')
@@ -217,7 +242,7 @@ describe('searchProducts', () => {
       on('GET', `${BASE_URL}/`, () => new Response('<script>window.cfg={"cio":"key_NouvelleCle1234"}</script>')),
     )
     const c = client(doFetch, key)
-    expect(await c.searchProducts('tomate')).toHaveLength(1)
+    expect(await c.searchProducts('tomate')).toHaveLength(3)
     expect(key.current).toBe('key_NouvelleCle1234')
     await c.searchProducts('tomate')
     expect(doFetch.mock.calls.filter(([url]) => String(url).startsWith(`${BASE_URL}/`))).toHaveLength(1)

@@ -28,6 +28,16 @@ const PRODUCTS: Record<string, object> = {
     weightPrice: { weight: 1, unitPrice: 189, unit: 'kg' },
     itemDefinition: { type: 'pieceWeight', weight: { value: 1, unit: 'kg' } },
   },
+  'farine-bio': {
+    id: 'p-farine-bio',
+    slug: 'farine-bio',
+    name: 'Farine T65 BIO 1 kg',
+    origin: 'France',
+    enabled: true,
+    itemPrice: 329,
+    weightPrice: { weight: 1, unitPrice: 329, unit: 'kg' },
+    itemDefinition: { type: 'pieceWeight', weight: { value: 1, unit: 'kg' } },
+  },
   'lait-entier': { id: 'p-lait', slug: 'lait-entier', name: 'Lait entier 1 l', origin: 'France', enabled: true, itemPrice: 129, itemDefinition: { type: 'piece' } },
 }
 
@@ -43,7 +53,11 @@ async function mockMonMarche(page: Page) {
         return route.fulfill({ json: { products: [] } })
       case 'search':
         return route.fulfill({
-          json: { products: body.query === 'Farine' ? [{ slug: 'farine-t55', name: 'Farine T55' }] : body.query === 'Lait' ? [{ slug: 'lait-entier', name: 'Lait' }] : [] },
+          json: { products: body.query === 'Farine'
+                ? [
+                    { slug: 'farine-t55', name: 'Farine T55' },
+                    { slug: 'farine-bio', name: 'Farine T65 BIO', bio: true, producer: 'Moulin test' },
+                  ] : body.query === 'Lait' ? [{ slug: 'lait-entier', name: 'Lait' }] : [] },
         })
       case 'products':
         return route.fulfill({ json: { products: (body.slugs ?? []).map((s) => PRODUCTS[s] ?? null) } })
@@ -99,7 +113,18 @@ test('remplit le panier Mon Marché depuis une liste : créneau, revue, envoi, r
   const review = dialog.getByRole('list', { name: 'Produits à vérifier' })
   await expect(review).toContainText('Licorne')
   await expect(review).toContainText('Aucun produit trouvé : pas envoyé.')
-  await expect(dialog.getByLabel('Produit pour Farine')).toHaveValue('p-farine')
+  const farine = dialog.getByRole('group', { name: 'Produit pour Farine' })
+  await expect(farine).toContainText('Farine T55 1 kg')
+  await dialog.getByRole('button', { name: 'Alternatives (1) pour Farine' }).click()
+  const alternatives = dialog.getByRole('list', { name: 'Alternatives pour Farine' })
+  await expect(alternatives).toContainText('Farine T65 BIO 1 kg')
+  await expect(alternatives).toContainText('Moulin test')
+  await expectNoA11yViolations(page)
+  await alternatives.getByRole('button', { name: 'Choisir « Farine T65 BIO 1 kg » pour Farine' }).click()
+  await expect(farine).toContainText('Farine T65 BIO 1 kg')
+  await dialog.getByRole('button', { name: 'Alternatives (1) pour Farine' }).click()
+  await alternatives.getByRole('button', { name: 'Choisir « Farine T55 1 kg » pour Farine' }).click()
+  await expect(farine).toContainText('Farine T55 1 kg')
   await expectNoA11yViolations(page)
   await dialog.getByRole('button', { name: 'Envoyer 2 articles' }).click()
 

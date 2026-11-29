@@ -44,6 +44,14 @@ export interface MmProduct {
   /** Nombre de pièces par unité vendue (« citron par 3 » : 3). */
   packSize?: number
   granularity?: { singular: string; plural: string }
+  /** Stock restant, quand Mon Marché le donne. */
+  availableQuantity?: number
+  /** Labels, fournisseur et photo : lus dans la recherche, absents d'un produit relu par son seul slug. */
+  bio?: boolean
+  labelRouge?: boolean
+  antiGaspi?: boolean
+  producer?: string | null
+  image?: string | null
 }
 
 // ---------------------------------------------------------------------------

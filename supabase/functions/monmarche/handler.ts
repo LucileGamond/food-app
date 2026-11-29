@@ -1,7 +1,7 @@
 // Logique de la fonction monmarche, indépendante de Deno pour pouvoir être testée.
 //
 // POST { action, ... } → 200 { ... } | 4xx/5xx { error: message lisible, code? }
-//   search   { query }                                   → { products: [{ slug, name }] }
+//   search   { query }                                   → { products: [SearchResult] }
 //   products { slugs }                                   → { products: [ProductDetail | null] } (null : introuvable)
 //   slots    { email, password }                         → { slots: [{ id, from, to, orderUntil }] }
 //   usual    { email, password }                         → { products: [ProductDetail] }

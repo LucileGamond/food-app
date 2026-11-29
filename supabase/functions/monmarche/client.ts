@@ -44,6 +44,13 @@ export class MonMarcheError extends Error {
 export interface SearchResult {
   slug: string
   name: string
+  bio: boolean
+  labelRouge: boolean
+  antiGaspi: boolean
+  /** Fournisseur affiché par Mon Marché (« Biofrais (FL) »). */
+  producer: string | null
+  /** Photo du produit (https seulement). */
+  image: string | null
 }
 
 export interface ProductDetail {
@@ -162,7 +169,7 @@ export function createMonMarcheClient(options: ClientOptions) {
       cookie = sessionCookie(response.headers)
     },
 
-    /** Recherche par nom : slugs et noms seulement (le prix de la recherche est périmé, lire le détail). */
+    /** Recherche par nom : slug, nom, labels, fournisseur et photo (le prix de la recherche est périmé, lire le détail). */
     async searchProducts(query: string, limit = 20): Promise<SearchResult[]> {
       const search = (key: string) => {
         const stamp = now()
@@ -190,9 +197,22 @@ export function createMonMarcheClient(options: ClientOptions) {
       const body = await readJson(response)
       const results = asArray(asObject(body.response).results)
       return results.flatMap((result) => {
-        const slug = str(asObject(result.data).id)
+        const data = asObject(result.data)
+        const slug = str(data.id)
         const name = str(result.value)
-        return slug && name ? [{ slug, name }] : []
+        if (!slug || !name) return []
+        const image = str(data.image_url)
+        return [
+          {
+            slug,
+            name,
+            bio: data.is_bio === true,
+            labelRouge: data.is_label_rouge === true,
+            antiGaspi: data.is_antigaspi === true,
+            producer: str(data.fournisseur),
+            image: image?.startsWith('https://') ? image : null,
+          },
+        ]
       })
     },
 

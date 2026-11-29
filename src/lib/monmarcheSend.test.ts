@@ -1,10 +1,12 @@
 import type { MmProduct } from './monmarcheMatch'
 import {
+  chooseCandidate,
   deadlineLabel,
   euros,
   fillLines,
   findCandidates,
   habitualSlot,
+  isBio,
   memoryRows,
   needsReview,
   parseFillResult,
@@ -13,6 +15,7 @@ import {
   parseSlots,
   planCart,
   prepareLines,
+  productFacts,
   slotHabit,
   slotLabel,
   summarize,
@@ -72,10 +75,29 @@ const memo = (key: string, p: MmProduct): MemorizedProduct => ({
 
 describe('lecture des réponses', () => {
   it('garde les résultats de recherche complets', () => {
-    expect(parseSearch({ products: [{ slug: 'a', name: 'A' }, { slug: '', name: 'B' }, { name: 'C' }, 'x'] })).toEqual([
-      { slug: 'a', name: 'A' },
+    const plain = { bio: false, labelRouge: false, antiGaspi: false, producer: null, image: null }
+    expect(
+      parseSearch({
+        products: [
+          { slug: 'a', name: 'A' },
+          { slug: '', name: 'B' },
+          { name: 'C' },
+          'x',
+          { slug: 'c', name: 'Citron', bio: true, labelRouge: true, antiGaspi: true, producer: 'Biofrais', image: 'https://img.test/c.jpg' },
+          { slug: 'h', name: 'Http', image: 'http://img.test/h.jpg' },
+        ],
+      }),
+    ).toEqual([
+      { slug: 'a', name: 'A', ...plain },
+      { slug: 'c', name: 'Citron', bio: true, labelRouge: true, antiGaspi: true, producer: 'Biofrais', image: 'https://img.test/c.jpg' },
+      { slug: 'h', name: 'Http', ...plain },
     ])
     expect(parseSearch(null)).toEqual([])
+  })
+
+  it('garde le stock restant d’un détail produit', () => {
+    expect(toProduct({ id: 'p', name: 'P', availableQuantity: 4 })?.availableQuantity).toBe(4)
+    expect(toProduct({ id: 'p', name: 'P', availableQuantity: null })?.availableQuantity).toBeUndefined()
   })
 
   it('convertit un détail produit', () => {
@@ -179,11 +201,21 @@ describe('findCandidates', () => {
     ])
   })
 
-  it('lit au plus 5 résultats', async () => {
-    const many = Array.from({ length: 8 }, (_, i) => product(`p${i}`, { itemPrice: 100 + i }))
+  it('lit au plus 8 résultats', async () => {
+    const many = Array.from({ length: 10 }, (_, i) => product(`p${i}`, { itemPrice: 100 + i }))
     const d = deps({ riz: many })
     await findCandidates('riz', [], d)
-    expect(d.products).toHaveBeenCalledWith(['p0-slug', 'p1-slug', 'p2-slug', 'p3-slug', 'p4-slug'])
+    expect(d.products).toHaveBeenCalledWith(Array.from({ length: 8 }, (_, i) => `p${i}-slug`))
+  })
+
+  it('reporte labels, fournisseur et photo de la recherche sur le détail', async () => {
+    const citron = product('citron', { name: 'Citron' })
+    const d = deps({ citron: [citron] })
+    d.search = vi.fn(async () => [
+      { slug: 'citron-slug', name: 'Citron', bio: true, labelRouge: false, antiGaspi: true, producer: 'Biofrais', image: 'https://img.test/c.jpg' },
+    ])
+    const { ranked } = await findCandidates('citron', [], d)
+    expect(ranked[0]).toMatchObject({ id: 'citron', bio: true, labelRouge: false, antiGaspi: true, producer: 'Biofrais', image: 'https://img.test/c.jpg' })
   })
 
   it('fait départager une égalité par l’IA, le gagnant passe en tête', async () => {
@@ -371,5 +403,85 @@ describe('créneaux et montants', () => {
     expect(slotLabel(sunday29)).toBe('dim. 29 nov. · 08:00 – 10:00')
     expect(deadlineLabel(sunday29.orderUntil)).toBe('samedi 28 novembre à 21:00')
     expect(euros(1234)).toBe('12,34 €')
+  })
+})
+
+describe('chooseCandidate', () => {
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => product(id))
+
+  it('met le produit choisi en tête et le produit remplacé en première alternative', () => {
+    expect(chooseCandidate({ candidates: [a, b, c, d], choice: a }, 'c')).toEqual({ candidates: [c, a, b, d], choice: c })
+  })
+
+  it('choisir à nouveau garde l’ordre précédent', () => {
+    const once = chooseCandidate({ candidates: [a, b, c, d], choice: a }, 'c')
+    expect(chooseCandidate(once, 'a')).toEqual({ candidates: [a, c, b, d], choice: a })
+  })
+
+  it('reprend un article écarté sans déplacer les autres', () => {
+    expect(chooseCandidate({ candidates: [a, b, c], choice: null }, 'b')).toEqual({ candidates: [b, a, c], choice: b })
+  })
+
+  it('choisir le produit déjà retenu ne change rien', () => {
+    expect(chooseCandidate({ candidates: [a, b], choice: a }, 'a')).toEqual({ candidates: [a, b], choice: a })
+  })
+
+  it('ignore un identifiant inconnu', () => {
+    const line = { candidates: [a, b], choice: a }
+    expect(chooseCandidate(line, 'zzz')).toBe(line)
+  })
+})
+
+describe('isBio', () => {
+  it.each([
+    [{ bio: true, name: 'Citron' }, true],
+    [{ bio: false, name: 'Citron BIO' }, false],
+    [{ name: 'Le Citron jaune BIO' }, true],
+    [{ name: 'Biscuits' }, false],
+  ])('%o → %s', (overrides, expected) => {
+    expect(isBio(product('p', overrides))).toBe(expected)
+  })
+})
+
+describe('productFacts', () => {
+  const kilo = product('farine', {
+    name: 'Farine T55',
+    itemPrice: 249,
+    weightPrice: { weight: 1, unitPrice: 249, unit: 'kg' },
+    itemDefinition: { type: 'pieceWeight', weight: { value: 1, unit: 'kg' } },
+  })
+
+  it('donne prix, prix au kilo, conditionnement et total pour la quantité envoyée', () => {
+    expect(productFacts(kilo, { quantity: 1.5, unit: 'kg' })).toEqual({
+      price: euros(249),
+      unitPrice: `${euros(249)}/kg`,
+      packaging: '1 kg',
+      quantity: { quantity: 2, flag: null, rounded: true },
+      total: euros(498),
+      lowStock: null,
+    })
+  })
+
+  it('ramène un prix au gramme ou au centilitre au kilo ou au litre', () => {
+    const grams = product('g', { itemPrice: 100, weightPrice: { weight: 250, unitPrice: 2, unit: 'g' } })
+    expect(productFacts(grams, { quantity: 1, unit: null }).unitPrice).toBe(`${euros(2000)}/kg`)
+    const cl = product('cl', { itemPrice: 100, weightPrice: { weight: 50, unitPrice: 1, unit: 'cl' } })
+    expect(productFacts(cl, { quantity: 1, unit: null }).unitPrice).toBe(`${euros(100)}/l`)
+  })
+
+  it('sans prix au poids ni prix : rien d’inventé', () => {
+    const bare = product('bare', { itemPrice: undefined, itemDefinition: { type: 'piece' } })
+    expect(productFacts(bare, { quantity: null, unit: null })).toMatchObject({
+      price: null,
+      unitPrice: null,
+      packaging: null,
+      total: null,
+      quantity: { quantity: 1, flag: 'no_quantity' },
+    })
+  })
+
+  it('signale un stock qui ne couvre pas la quantité envoyée', () => {
+    expect(productFacts({ ...kilo, availableQuantity: 1 }, { quantity: 3, unit: 'kg' }).lowStock).toBe(1)
+    expect(productFacts({ ...kilo, availableQuantity: 3 }, { quantity: 3, unit: 'kg' }).lowStock).toBeNull()
   })
 })

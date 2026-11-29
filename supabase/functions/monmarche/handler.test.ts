@@ -210,7 +210,7 @@ describe('createHandler', () => {
   it('sans client injecté : crée le vrai client avec le fetch et la clé fournis', async () => {
     const doFetch = vi.fn(async () => new Response(JSON.stringify({ response: { results: [{ value: 'Lait', data: { id: 'lait' } }] } })))
     const handler = createHandler({ fetch: doFetch as never, isSignedIn: async () => 'u', constructorKey: { current: 'key_Configuree12345' } })
-    expect(await call(handler, { action: 'search', query: 'lait' })).toEqual({ status: 200, body: { products: [{ slug: 'lait', name: 'Lait' }] } })
+    expect(await call(handler, { action: 'search', query: 'lait' })).toEqual({ status: 200, body: { products: [{ slug: 'lait', name: 'Lait', bio: false, labelRouge: false, antiGaspi: false, producer: null, image: null }] } })
     expect(new URL(String((doFetch.mock.calls[0] as unknown[])[0])).searchParams.get('key')).toBe('key_Configuree12345')
   })
 })

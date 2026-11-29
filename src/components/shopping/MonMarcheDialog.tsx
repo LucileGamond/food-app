@@ -8,22 +8,25 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { NativeSelect } from '@/components/ui/native-select'
 import { useApi } from '@/app/ApiContext'
 import { useOnOpen } from '@/hooks/useOnOpen'
 import { formatAmount, productKey, type ShoppingItem } from '@/lib/shopping'
 import { cn } from '@/lib/utils'
-import type { CartLine } from '@/lib/monmarcheMatch'
+import type { CartLine, MmProduct } from '@/lib/monmarcheMatch'
 import {
+  ALTERNATIVES_SHOWN,
+  chooseCandidate,
   deadlineLabel,
   euros,
   fillLines,
   findCandidates,
   habitualSlot,
+  isBio,
   memoryRows,
   needsReview,
   planCart,
   prepareLines,
+  productFacts,
   slotHabit,
   slotLabel,
   summarize,
@@ -43,7 +46,7 @@ interface Props {
 }
 
 /** Page du panier sur le site : c'est là que Lucile valide et paie. */
-export const MON_MARCHE_CART_URL = 'https://www.mon-marche.fr/panier'
+export const MON_MARCHE_CART_URL = 'https://www.mon-marche.fr'
 
 const HABIT_KEY = 'monmarche:slotHabit'
 
@@ -296,13 +299,147 @@ const KIND_LABELS: Record<PreparedLine['kind'], string> = {
   memorized: 'Habituel',
 }
 
-function productOption(line: PreparedLine) {
-  return line.candidates.map((p) => (
-    <option key={p.id} value={p.id}>
-      {p.name}
-      {p.origin ? ` (${p.origin})` : ''}
-    </option>
-  ))
+function ProductCard({ product, item, muted }: { product: MmProduct; item: ShoppingItem; muted?: boolean }) {
+  const facts = productFacts(product, item)
+  const badges = [isBio(product) && 'Bio', product.labelRouge && 'Label rouge', product.antiGaspi && 'Anti-gaspi'].filter(
+    (b): b is string => Boolean(b),
+  )
+  const where = [product.origin, product.producer].filter(Boolean).join(' · ')
+  const offer = [facts.packaging, facts.price, facts.unitPrice].filter(Boolean).join(' · ')
+  return (
+    <div className={cn('flex gap-3', muted && 'opacity-60')}>
+      {product.image ? (
+        <img src={product.image} alt="" loading="lazy" className="size-14 shrink-0 rounded-md bg-muted object-cover" />
+      ) : (
+        <div className="size-14 shrink-0 rounded-md bg-muted" aria-hidden />
+      )}
+      <div className="min-w-0 flex-1 space-y-0.5 text-sm">
+        <p className="font-medium leading-snug">{product.name}</p>
+        {badges.length > 0 && (
+          <p className="flex flex-wrap gap-1">
+            {badges.map((b) => (
+              <Badge key={b} variant="outline">
+                {b}
+              </Badge>
+            ))}
+          </p>
+        )}
+        {where && <p className="text-muted-foreground">{where}</p>}
+        {offer && <p className="text-muted-foreground">{offer}</p>}
+        <p>
+          Envoyé : {facts.quantity.quantity} ×{facts.total ? ` = ${facts.total}` : ''}
+          {facts.quantity.flag && <span className="text-muted-foreground"> (quantité à vérifier)</span>}
+        </p>
+        {facts.lowStock !== null && <p className="text-destructive">Plus que {facts.lowStock} en stock</p>}
+      </div>
+    </div>
+  )
+}
+
+interface ProductChoiceProps {
+  line: PreparedLine
+  /** Les alternatives ne sont pas encore cherchées (produit habituel) : les chercher au dépliage. */
+  needsSearch: boolean
+  loading: boolean
+  onSearch: () => Promise<void>
+  onChoose: (productId: string) => void
+  onSkip: () => void
+}
+
+function ProductChoice({ line, needsSearch, loading, onSearch, onChoose, onSkip }: ProductChoiceProps) {
+  const [open, setOpen] = useState(false)
+  const [showMore, setShowMore] = useState(false)
+  const name = line.item.name
+  const shown = line.choice ?? line.candidates[0]
+  const others = line.candidates.filter((p) => p.id !== shown?.id)
+  const alternatives = others.slice(0, ALTERNATIVES_SHOWN)
+  const more = others.slice(ALTERNATIVES_SHOWN)
+  const panelId = `mm-alternatives-${line.item.id}`
+  const alternativesLabel = needsSearch ? 'Alternatives' : `Alternatives (${others.length})`
+
+  async function toggle() {
+    if (!open && needsSearch) await onSearch()
+    setOpen((v) => !v)
+  }
+
+  function choose(productId: string) {
+    onChoose(productId)
+    setOpen(false)
+    setShowMore(false)
+  }
+
+  const option = (p: MmProduct) => (
+    <li key={p.id} className="flex items-start gap-2 rounded-lg border p-2">
+      <div className="min-w-0 flex-1">
+        <ProductCard product={p} item={line.item} />
+      </div>
+      <Button variant="outline" size="sm" aria-label={`Choisir « ${p.name} » pour ${name}`} onClick={() => choose(p.id)}>
+        Choisir
+      </Button>
+    </li>
+  )
+
+  if (!shown) return null
+  return (
+    <div className="space-y-2">
+      <div role="group" aria-label={`Produit pour ${name}`}>
+        <ProductCard product={shown} item={line.item} muted={!line.choice} />
+      </div>
+      {!line.choice && <p className="text-sm text-muted-foreground">Pas envoyé.</p>}
+      <div className="flex flex-wrap gap-2">
+        {(needsSearch || others.length > 0) && (
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label={`${alternativesLabel} pour ${name}`}
+            aria-expanded={open}
+            aria-controls={panelId}
+            disabled={loading}
+            onClick={() => void toggle()}
+          >
+            {loading ? (
+              <Loader2 className="animate-spin" aria-hidden />
+            ) : (
+              <ChevronDown className={cn('transition-transform', open && 'rotate-180')} aria-hidden />
+            )}
+            {alternativesLabel}
+          </Button>
+        )}
+        {line.choice ? (
+          <Button variant="ghost" size="sm" aria-label={`Ne pas envoyer ${name}`} onClick={onSkip}>
+            Ne pas envoyer
+          </Button>
+        ) : (
+          <Button variant="ghost" size="sm" aria-label={`Envoyer ${name}`} onClick={() => onChoose(shown.id)}>
+            Envoyer
+          </Button>
+        )}
+      </div>
+      {open && (
+        <div id={panelId} className="space-y-2">
+          {others.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Aucune autre proposition disponible.</p>
+          ) : (
+            <ul className="space-y-2" aria-label={`Alternatives pour ${name}`}>
+              {alternatives.map(option)}
+            </ul>
+          )}
+          {more.length > 0 && (
+            <>
+              <Button variant="ghost" size="sm" aria-expanded={showMore} onClick={() => setShowMore((v) => !v)}>
+                <ChevronDown className={cn('transition-transform', showMore && 'rotate-180')} aria-hidden /> Autres produits ({more.length})
+              </Button>
+              {showMore && (
+                <ul className="space-y-2" aria-label={`Autres produits pour ${name}`}>
+                  {more.map(option)}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 interface ReviewProps {
@@ -323,15 +460,13 @@ function ReviewStep({ lines, pickFailed, usualIds, searchDeps, onChange, onSend 
 
   const update = (id: string, patch: Partial<PreparedLine>) => onChange(lines.map((l) => (l.item.id === id ? { ...l, ...patch } : l)))
 
-  function select(line: PreparedLine, productId: string) {
-    const choice = line.candidates.find((p) => p.id === productId) ?? null
-    update(line.item.id, {
-      choice,
-      remember: line.kind === 'memorized' ? choice !== null : line.remember,
-    })
+  function choose(line: PreparedLine, productId: string) {
+    const next = chooseCandidate(line, productId)
+    const changed = next.choice?.id !== line.memorized?.mm_product_id
+    update(line.item.id, { ...next, remember: line.kind === 'memorized' ? changed : line.remember })
   }
 
-  async function change(line: PreparedLine) {
+  async function search(line: PreparedLine) {
     setLoading(line.item.id)
     try {
       const { ranked } = await findCandidates(line.item.name, usualIds, searchDeps)
@@ -343,6 +478,17 @@ function ReviewStep({ lines, pickFailed, usualIds, searchDeps, onChange, onSend 
       setLoading(null)
     }
   }
+
+  const choice = (line: PreparedLine) => (
+    <ProductChoice
+      line={line}
+      needsSearch={line.kind === 'memorized' && line.candidates.length < 2}
+      loading={loading === line.item.id}
+      onSearch={() => search(line)}
+      onChoose={(id) => choose(line, id)}
+      onSkip={() => update(line.item.id, { choice: null, remember: line.kind === 'memorized' ? false : line.remember })}
+    />
+  )
 
   return (
     <div className="space-y-4">
@@ -371,18 +517,7 @@ function ReviewStep({ lines, pickFailed, usualIds, searchDeps, onChange, onSend 
                 <p className="mt-1 text-sm text-muted-foreground">Aucun produit trouvé : pas envoyé.</p>
               ) : (
                 <div className="mt-2 space-y-2">
-                  <Label htmlFor={`mm-choice-${line.item.id}`} className="sr-only">
-                    Produit pour {line.item.name}
-                  </Label>
-                  <NativeSelect
-                    id={`mm-choice-${line.item.id}`}
-                    className="w-full"
-                    value={line.choice?.id ?? ''}
-                    onChange={(e) => select(line, e.target.value)}
-                  >
-                    {productOption(line)}
-                    <option value="">Ne pas envoyer</option>
-                  </NativeSelect>
+                  {choice(line)}
                   {line.choice && (
                     <label className="flex items-center gap-2 text-sm">
                       <Checkbox
@@ -412,33 +547,13 @@ function ReviewStep({ lines, pickFailed, usualIds, searchDeps, onChange, onSend 
             <ChevronDown className={cn('size-4 transition-transform', showKnown && 'rotate-180')} aria-hidden />
           </button>
           {showKnown && (
-            <ul id="mm-known" className="mt-2 space-y-2">
+            <ul id="mm-known" className="mt-2 space-y-3">
               {known.map((line) => (
                 <li key={line.item.id} className="space-y-1">
-                  <Label htmlFor={`mm-choice-${line.item.id}`}>{line.item.name}</Label>
-                  <div className="flex gap-2">
-                    <NativeSelect
-                      id={`mm-choice-${line.item.id}`}
-                      className="w-full min-w-0"
-                      value={line.choice?.id ?? ''}
-                      onChange={(e) => select(line, e.target.value)}
-                    >
-                      {productOption(line)}
-                      <option value="">Ne pas envoyer</option>
-                    </NativeSelect>
-                    {line.candidates.length < 2 && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-9"
-                        disabled={loading === line.item.id}
-                        onClick={() => void change(line)}
-                        aria-label={`Changer le produit de ${line.item.name}`}
-                      >
-                        {loading === line.item.id && <Loader2 className="animate-spin" aria-hidden />} Changer
-                      </Button>
-                    )}
-                  </div>
+                  <p className="text-sm font-medium">
+                    {line.item.name} <span className="font-normal text-muted-foreground">{formatAmount(line.item)}</span>
+                  </p>
+                  {choice(line)}
                 </li>
               ))}
             </ul>
