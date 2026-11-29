@@ -150,7 +150,7 @@ describe('action pick', () => {
 
   it('clé du modèle absente : 500 lisible, modèle non appelé', async () => {
     const { handler, fetchModel } = setup({ apiKey: undefined })
-    expect(await call(handler, BODY)).toEqual({ status: 500, body: { error: 'Le service d’analyse est mal configuré.', code: 'model' } })
+    expect(await call(handler, BODY)).toEqual({ status: 500, body: { error: 'Le service d’analyse est mal configuré.', code: 'model', detail: 'ANTHROPIC_API_KEY absente' } })
     expect(fetchModel).not.toHaveBeenCalled()
   })
 

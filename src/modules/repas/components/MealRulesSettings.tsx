@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { keywordsTooLong, MAX_KEYWORDS_CHARS, parseKeywords } from '../lib/presence'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 export function MealRulesSettings() {
   const api = useApi()
@@ -63,6 +64,7 @@ export function MealRulesSettings() {
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <p role="alert" className="text-sm text-destructive">
             {error}
+            <ErrorDebug message={error} />
           </p>
           <Button type="button" variant="outline" className="h-10" onClick={() => {
               setError(null)

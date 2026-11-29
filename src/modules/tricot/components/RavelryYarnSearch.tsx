@@ -12,6 +12,7 @@ import { useAsync } from '@/hooks/useAsync'
 import { ravelryYarnDetails, type RavelryYarnHit } from '../lib/ravelry'
 import { type Yarn } from '../lib/yarn'
 import { SearchIcon } from './KnitIcons'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 export function RavelryYarnSearch({ onPick, disabled = false }: { onPick: (yarn: Yarn) => void; disabled?: boolean }) {
   const api = useApi()
@@ -98,6 +99,7 @@ export function RavelryYarnSearch({ onPick, disabled = false }: { onPick: (yarn:
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
     </div>

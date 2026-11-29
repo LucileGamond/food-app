@@ -10,6 +10,7 @@ import type { InboxList } from '@/lib/inbox'
 import { keepForLater, saveDirectly, type ImportSource } from '@/services/quickImport'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/app/SettingsContext'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 type Action = 'save' | InboxList
 
@@ -90,6 +91,7 @@ export function ImportChoices({ source, onIncomplete, className }: Props) {
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
     </div>

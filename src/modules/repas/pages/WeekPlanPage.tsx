@@ -37,6 +37,7 @@ import {
   type DraftEntry,
   type PlanSlot,
 } from '../lib/weekPlan'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Loaded {
   profiles: Profile[]
@@ -233,6 +234,7 @@ export function WeekPlanPage({ today: fixedToday, now = Date.now }: { today?: Is
       {actionError && (
         <p role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
           {actionError}
+          <ErrorDebug message={actionError} />
         </p>
       )}
 

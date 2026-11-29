@@ -18,6 +18,7 @@ import { Loading } from './Loading'
 import { useAsync } from '@/hooks/useAsync'
 import { describeProfile, MEASURE_KEYS, MEASURE_LABELS, parseMeasureInput, type MeasureKey, type MeasureProfile } from '../lib/sizeAdvice'
 import { decimal } from '@/lib/text'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 type Fields = Record<MeasureKey, string>
 
@@ -79,6 +80,7 @@ function MeasuresDialog({ profile, open, onOpenChange, onSave }: { profile: Meas
           {error && (
             <p role="alert" className="text-sm text-destructive">
               {error}
+              <ErrorDebug message={error} />
             </p>
           )}
           <DialogFooter>

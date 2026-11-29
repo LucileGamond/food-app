@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatEur, formatTokens, periodRange, summarizeUsage, USAGE_PERIODS, type UsagePeriod, type UsageRow, type UsageTotals } from '@/lib/llmUsage'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 const plural = (n: number, word: string) => `${n.toLocaleString('fr-FR')} ${word}${n > 1 ? 's' : ''}`
 
@@ -73,6 +74,7 @@ export function LlmUsageSettings() {
       {error ? (
         <p role="alert" className="mt-3 text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       ) : !summary ? (
         <Skeleton className="mt-3 h-24 rounded-xl" aria-label="Chargement de la consommation" />

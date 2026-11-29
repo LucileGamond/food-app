@@ -3,7 +3,7 @@
 // messages d'erreur lisibles, consommation enregistrée (llm_usage). Chaque fonction ne donne que la lecture de la requête et
 // le traitement.
 
-import { CORS_HEADERS, HttpError, json, MISCONFIGURED, type ModelOptions } from './anthropic.ts'
+import { CORS_HEADERS, errorBody, HttpError, json, misconfigured, safeDetail, type ModelOptions } from './anthropic.ts'
 import type { SignedInCheck } from './auth.ts'
 import type { BudgetCheck } from './budget.ts'
 import { trackUsage, type RecordUsage } from './usage.ts'
@@ -58,8 +58,8 @@ export function createModelHandler<Deps extends ModelDeps, Input>(deps: Deps, sp
       const usesModel = spec.usesModel?.(input) ?? true
       if (usesModel) {
         const overBudget = await deps.checkBudget?.()
-        if (overBudget) throw new HttpError(overBudget, 402)
-        if (!deps.apiKey) throw new HttpError(MISCONFIGURED, 500)
+        if (overBudget) throw new HttpError(overBudget, 402, { code: 'BUDGET' })
+        if (!deps.apiKey) throw misconfigured()
       }
       const userId = typeof signedIn === 'string' ? signedIn : null
       const result = await spec.run(input, { apiKey: deps.apiKey ?? '', model: deps.model, fetch: tracked.fetch }, deps, { userId })
@@ -69,10 +69,10 @@ export function createModelHandler<Deps extends ModelDeps, Input>(deps: Deps, sp
     } catch (error) {
       if (error instanceof HttpError) {
         deps.log?.(spec.logs.refused, { status: error.status, message: error.message })
-        return json({ error: error.message }, error.status)
+        return json(errorBody(error), error.status)
       }
       deps.log?.(spec.logs.failed, { error: String(error) })
-      return json({ error: spec.failure }, 500)
+      return json({ error: spec.failure, code: 'INTERNAL', detail: safeDetail(String(error)) }, 500)
     } finally {
       const total = tracked.total()
       if (total) {

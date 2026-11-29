@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useAsync } from '@/hooks/useAsync'
 import { leaveFor, ravelryRedirectUri } from '../lib/ravelry'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 export function RavelrySettings() {
   const api = useApi()
@@ -48,6 +49,7 @@ export function RavelrySettings() {
       {account.error ? (
         <p role="alert" className="mt-3 text-sm text-destructive">
           {account.error}
+          <ErrorDebug message={account.error} />
         </p>
       ) : account.data === undefined ? (
         <Skeleton className="mt-3 h-10 rounded-xl" />

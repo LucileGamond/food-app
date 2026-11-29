@@ -12,7 +12,7 @@
 // La passerelle Supabase vérifie le jeton (verify_jwt), mais accepte aussi la clé publique anonyme :
 // `isSignedIn` vérifie en plus qu'il s'agit d'un utilisateur connecté.
 
-import { CORS_HEADERS, json, MISCONFIGURED } from '../_shared/anthropic.ts'
+import { CORS_HEADERS, errorBody, json, misconfigured, safeDetail } from '../_shared/anthropic.ts'
 import { extractPage, MIN_TEXT_CHARS, type PageContent } from './extract.ts'
 import { extractRecipe, extractRecipeFromPhotos, ImportError, type ImportedRecipe, type ModelUsage, type PhotoInput } from './model.ts'
 import { detectRotation, ROTATIONS } from './orient.ts'
@@ -93,7 +93,7 @@ export async function importRecipe(body: unknown, deps: Deps): Promise<Result> {
   const knownTags = knownTagsOf(input)
   // Instagram : rien à lire, la légende doit être collée (mode « text »).
   if (isInstagram(check.url)) throw new ImportError(INSTAGRAM_CAPTION, 422)
-  if (!deps.apiKey) throw new ImportError(MISCONFIGURED, 500)
+  if (!deps.apiKey) throw misconfigured()
   const videoId = youtubeId(check.url)
   if (videoId) return importYoutube(videoId, knownTags, deps)
   return importPage(check.url.href, knownTags, deps)
@@ -184,7 +184,7 @@ export async function importText(body: unknown, deps: Deps): Promise<Result> {
   if (text.length > MAX_PASTED_CHARS) throw new ImportError('Texte trop long.', 413)
   const check = input.url ? checkPublicUrl(input.url) : null
   if (check && !check.ok) throw new ImportError(check.reason, 400)
-  if (!deps.apiKey) throw new ImportError(MISCONFIGURED, 500)
+  if (!deps.apiKey) throw misconfigured()
   const content = { structured: null, text, title: null, imageUrl: null }
   try {
     const options = { apiKey: deps.apiKey, model: deps.model, fetch: deps.fetchModel }
@@ -230,7 +230,7 @@ export async function importPhotos(body: unknown, deps: Deps): Promise<ImportRes
   const photos = parsePhotos(body)
   const input = body as Record<string, unknown>
   const knownTags = knownTagsOf(input)
-  if (!deps.apiKey) throw new ImportError(MISCONFIGURED, 500)
+  if (!deps.apiKey) throw misconfigured()
   // « C'est une recette » : relecture demandée après une page jugée sans recette.
   const insist = input.insist === true
   const { recipes, usage } = await extractRecipeFromPhotos(photos, knownTags, { apiKey: deps.apiKey, model: deps.model, fetch: deps.fetchModel }, insist)
@@ -241,7 +241,7 @@ export async function importPhotos(body: unknown, deps: Deps): Promise<ImportRes
 export async function orientPhoto(body: unknown, deps: Deps): Promise<{ rotation: number; usage: ModelUsage | null }> {
   const candidates = parsePhotos(body, ROTATIONS.length)
   if (candidates.length !== ROTATIONS.length) throw new ImportError(`${ROTATIONS.length} versions de la photo attendues.`, 400)
-  if (!deps.apiKey) throw new ImportError(MISCONFIGURED, 500)
+  if (!deps.apiKey) throw misconfigured()
   return detectRotation(candidates, { apiKey: deps.apiKey, model: deps.model, fetch: deps.fetchModel })
 }
 
@@ -265,7 +265,7 @@ export function createHandler(baseDeps: Deps) {
     try {
       if (mode === 'title') return json(await fetchTitle(body, deps))
       const overBudget = await deps.checkBudget?.()
-      if (overBudget) return json({ error: overBudget }, 402)
+      if (overBudget) return json({ error: overBudget, code: 'BUDGET' }, 402)
       if (mode === 'orient') {
         const { usage, rotation } = await orientPhoto(body, deps)
         ok = true
@@ -280,10 +280,10 @@ export function createHandler(baseDeps: Deps) {
     } catch (error) {
       if (error instanceof ImportError) {
         deps.log?.('import refusé', { status: error.status, message: error.message })
-        return json({ error: error.message }, error.status)
+        return json(errorBody(error), error.status)
       }
       deps.log?.('import en erreur', { error: String(error) })
-      return json({ error: 'L’import a échoué.' }, 500)
+      return json({ error: 'L’import a échoué.', code: 'INTERNAL', detail: safeDetail(String(error)) }, 500)
     } finally {
       const total = tracked.total()
       if (total) {

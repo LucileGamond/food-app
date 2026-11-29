@@ -11,6 +11,7 @@ import { Fold } from './Fold'
 import { Note } from './Note'
 import { ScaleIcon } from './KnitIcons'
 import { plural } from '@/lib/text'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Props {
   /** Laines du projet : chaque coloris est une laine, pesée à part. */
@@ -136,6 +137,7 @@ function YarnRow({ yarn, index, steps, check, onSave }: { yarn: Yarn; index: num
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
     </div>

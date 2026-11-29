@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import type { Abbreviation } from '../lib/glossary'
 import { CloseIcon } from './KnitIcons'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Props {
   stepTitle: string
@@ -62,6 +63,7 @@ export function StepQuestion({ stepTitle, text, row, size, abbreviations, onClos
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
+            <ErrorDebug message={error} />
           </p>
         )}
         <div className="flex flex-wrap gap-2">

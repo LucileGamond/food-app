@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { budgetView, creditView, formatUsd, parseAmount, type BudgetStatus, type CreditStatus } from '@/lib/llmBudget'
 import { formatEur, USD_TO_EUR } from '@/lib/llmUsage'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 const formatDate = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString('fr-FR')
 const today = () => {
@@ -97,6 +98,7 @@ function BudgetBlock({ status, onSaved }: { status: BudgetStatus; onSaved: () =>
       {error && (
         <p role="alert" className="mt-1 text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
     </div>
@@ -214,6 +216,7 @@ function CreditBlock({ status, credits, realCost, onChanged }: { status: CreditS
       {error && (
         <p role="alert" className="mt-1 text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
     </div>

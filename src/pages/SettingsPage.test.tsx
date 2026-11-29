@@ -1,6 +1,7 @@
 import { screen, within } from '@testing-library/react'
 import { setupUser } from '@/test/user'
 import { SettingsProvider } from '@/app/SettingsContext'
+import { isDebugMode, setDebugMode } from '@/lib/debugMode'
 import { DEFAULT_SETTINGS } from '@/lib/settings'
 import { fakeApi, renderWithApp } from '@/test/fakes'
 import { SettingsPage } from './SettingsPage'
@@ -17,6 +18,20 @@ function renderPage(api = fakeApi()) {
 const checkboxes = (name: string) => screen.getAllByRole('checkbox', { name })
 
 describe('SettingsPage', () => {
+  it('active le mode debug sur cet appareil, sans rien enregistrer sur le compte', async () => {
+    const user = setupUser()
+    const { api } = renderPage()
+    const debug = await screen.findByRole('checkbox', { name: 'Mode debug' })
+    expect(debug).not.toBeChecked()
+    await user.click(debug)
+    expect(debug).toBeChecked()
+    expect(isDebugMode()).toBe(true)
+    expect(api.settings.saveSettings).not.toHaveBeenCalled()
+    await user.click(debug)
+    expect(isDebugMode()).toBe(false)
+    setDebugMode(false)
+  })
+
   it('active le suivi d’hydratation pour la personne connectée', async () => {
     const user = setupUser()
     const { api } = renderPage()

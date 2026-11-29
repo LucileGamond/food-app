@@ -10,6 +10,7 @@ import { inboxKind, inboxSubtitle, type InboxItem } from '@/lib/inbox'
 import { cn } from '@/lib/utils'
 import type { NavState } from '@/lib/navState'
 import { useSettings } from '@/app/SettingsContext'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 /**
  * Recettes mises de côté (liens, photos), pas encore analysées : à préremplir puis enregistrer, à passer dans
@@ -46,6 +47,7 @@ export function SetAsideList() {
           {aside.loadError ? (
             <p role="alert" className="text-sm text-destructive">
               {aside.loadError}
+              <ErrorDebug message={aside.loadError} />
             </p>
           ) : (
             <ul className="space-y-2" aria-label="Recettes mises de côté">

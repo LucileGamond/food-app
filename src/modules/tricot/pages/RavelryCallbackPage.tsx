@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { errorMessage } from '@/api'
 import { useApi } from '@/app/ApiContext'
 import { PageHeader } from '@/components/PageHeader'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 export function RavelryCallbackPage() {
   const api = useApi()
@@ -39,6 +40,7 @@ export function RavelryCallbackPage() {
         <div className="space-y-3">
           <p role="alert" className="text-sm text-destructive">
             {error}
+            <ErrorDebug message={error} />
           </p>
           <Link to="/reglages" className="text-sm font-medium text-brand underline-offset-4 hover:underline">
             Retour aux Réglages

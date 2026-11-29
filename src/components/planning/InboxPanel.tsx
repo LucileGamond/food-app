@@ -12,6 +12,7 @@ import { canPrefill, inboxKind, inboxSubtitle, type InboxItem } from '@/lib/inbo
 import { cn } from '@/lib/utils'
 import type { NavState } from '@/lib/navState'
 import { useSettings } from '@/app/SettingsContext'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 /** Données transportées pendant le glisser-déposer d'un élément vers un créneau. */
 export interface InboxDragData {
@@ -164,7 +165,13 @@ export function InboxPanel({ inbox, onPlan, onRename, onPortions, onSetAside }: 
 
         {inbox.loadError ? (
           <div role="alert" className="space-y-2 text-sm">
-            <p className="text-destructive">{inbox.loadError}</p>
+            <p className="text-destructive">
+
+              {inbox.loadError}
+
+              <ErrorDebug message={inbox.loadError} />
+
+            </p>
             <Button variant="outline" size="sm" onClick={() => void inbox.reload()}>
               <RefreshCw /> Réessayer
             </Button>

@@ -5,15 +5,30 @@ export const DEFAULT_MODEL = 'claude-haiku-5-5'
 export const API_URL = 'https://api.anthropic.com/v1/messages'
 const DEFAULT_TIMEOUT_MS = 45_000
 
-/** Erreur avec le statut HTTP à renvoyer et un message lisible. */
+/** Erreur avec le statut HTTP à renvoyer, un message lisible et, pour le mode debug de l'app, un code et un détail technique. */
 export class HttpError extends Error {
   readonly status: number
+  readonly code: string | undefined
+  /** Cause technique (« Anthropic 401 : authentication_error… ») ; jamais de secret. */
+  readonly detail: string | undefined
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, extra: { code?: string; detail?: string } = {}) {
     super(message)
     this.name = 'HttpError'
     this.status = status
+    this.code = extra.code
+    this.detail = extra.detail === undefined ? undefined : safeDetail(extra.detail)
   }
+}
+
+/** Détail technique renvoyable : adresses réduites à leur hôte (un lien iCal privé contient un jeton), 300 caractères. */
+export function safeDetail(text: string): string {
+  return text.replace(/\bhttps?:\/\/([^/\s?#]+)\S*/gi, 'https://$1/…').slice(0, 300)
+}
+
+/** Corps d'une réponse d'erreur : message lisible, puis code et détail quand ils existent. */
+export function errorBody(error: HttpError): { error: string; code?: string; detail?: string } {
+  return { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.detail ? { detail: error.detail } : {}) }
 }
 
 export interface ModelUsage {
@@ -29,6 +44,11 @@ export interface Tool {
 
 /** Clé du modèle absente ou refusée. */
 export const MISCONFIGURED = 'Le service d’analyse est mal configuré.'
+
+/** Clé du modèle absente ou refusée ; `detail` dit laquelle des deux. */
+export function misconfigured(detail = 'ANTHROPIC_API_KEY absente'): HttpError {
+  return new HttpError(MISCONFIGURED, 500, { code: 'MISCONFIGURED', detail })
+}
 
 export interface ModelOptions {
   apiKey: string
@@ -91,21 +111,25 @@ async function postMessages(
       body: JSON.stringify({ model, ...body }),
       signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
     })
-  } catch {
-    throw new HttpError('Le service d’analyse ne répond pas. Réessaie dans un instant.', 503)
+  } catch (error) {
+    const cause = error instanceof Error ? `${error.name} : ${error.message}` : String(error)
+    throw new HttpError('Le service d’analyse ne répond pas. Réessaie dans un instant.', 503, { code: 'UNREACHABLE', detail: `Anthropic injoignable – ${cause}` })
   }
 
-  if (response.status === 401 || response.status === 403) throw new HttpError(MISCONFIGURED, 500)
-  if (response.status === 429 || response.status === 529 || response.status >= 500) {
-    throw new HttpError('Le service d’analyse est surchargé. Réessaie dans un instant.', 503)
-  }
   if (!response.ok) {
     // Le détail renvoyé par l'API (ex. « not_found_error: model: … ») aide à diagnostiquer ; il ne contient aucun secret.
     const error = (await response.json().catch(() => null)) as { error?: { type?: string; message?: string } } | null
     const detail = [error?.error?.type, error?.error?.message].filter(Boolean).join(' : ').slice(0, 200)
+    const upstream = `Anthropic ${response.status}${detail ? ` : ${detail}` : ''}`
+    if (response.status === 401 || response.status === 403) throw misconfigured(upstream)
+    if (response.status === 429 || response.status === 529 || response.status >= 500) {
+      throw new HttpError('Le service d’analyse est surchargé. Réessaie dans un instant.', 503, { code: 'OVERLOADED', detail: upstream })
+    }
     // Outil de recherche web non activé pour l'organisation (console Anthropic).
-    if (/web.?search/i.test(detail)) throw new HttpError('La recherche web n’est pas activée pour le service d’analyse.', 503)
-    throw new HttpError(`${failure} (${response.status}${detail ? ` – ${detail}` : ''}).`, 502)
+    if (/web.?search/i.test(detail)) {
+      throw new HttpError('La recherche web n’est pas activée pour le service d’analyse.', 503, { code: 'WEB_SEARCH_DISABLED', detail: upstream })
+    }
+    throw new HttpError(`${failure} (${response.status}${detail ? ` – ${detail}` : ''}).`, 502, { code: 'UPSTREAM', detail: upstream })
   }
 
   const parsed = (await response.json()) as MessagesResponse

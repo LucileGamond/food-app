@@ -8,6 +8,7 @@ import { FullPageSpinner } from '@/components/FullPageSpinner'
 import { useAuth } from '@/auth/AuthProvider'
 import { navState } from '@/lib/navState'
 import { HOME_PATH } from '@/lib/settings'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 export function LoginPage() {
   const { status, signIn } = useAuth()
@@ -72,6 +73,7 @@ export function LoginPage() {
           {error && (
             <p role="alert" className="text-sm text-destructive">
               {error}
+              <ErrorDebug message={error} />
             </p>
           )}
           <Button type="submit" className="h-10 w-full" disabled={submitting || email.trim() === '' || password === ''}>

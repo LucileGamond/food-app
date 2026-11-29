@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { formToSetup, isChartRowCount, MAX_CHART_TITLE, moveNearestLine, nudgeLine, rowBand, type ChartForm, type ChartSetup } from '../lib/chart'
 import { describeSection, planSections, type KnitStep } from '../lib/pattern'
 import { CloseIcon, CropIcon } from './KnitIcons'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Props {
   open: boolean
@@ -249,6 +250,7 @@ export function ChartSetupDialog({ open, imageUrl, initial, steps, onCrop, onCan
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
+            <ErrorDebug message={error} />
           </p>
         )}
 

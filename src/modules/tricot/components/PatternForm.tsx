@@ -38,6 +38,7 @@ import { Note } from './Note'
 import { PatternThumbs } from './PatternThumbs'
 import { TagsField } from './TagsField'
 import { decimal } from '@/lib/text'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Props {
   /** Patron modifié ; null pour en ajouter un. */
@@ -291,6 +292,7 @@ export function PatternForm({ existing, initialLink = null, onSaved, library = [
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
       <Button type="submit" className="h-10" disabled={saving || preparing || readingLink || readingInfo}>

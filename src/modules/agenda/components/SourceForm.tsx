@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 const URL_HINT = 'Colle l’« adresse secrète au format iCal » de ton agenda Google (elle finit par « basic.ics »).'
 
@@ -49,6 +50,7 @@ export function SourceForm({ busy, onAdd }: { busy: boolean; onAdd: (name: strin
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
+            <ErrorDebug message={error} />
           </p>
         )}
         <details id="agenda-url-help" className="text-sm text-muted-foreground">

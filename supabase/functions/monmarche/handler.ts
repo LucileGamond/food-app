@@ -16,7 +16,7 @@
 // le jeton. Ni le corps, ni une erreur, ni une réponse de Mon Marché ne passent au journal. `pick` ne lit pas ces
 // identifiants : seule action qui appelle le modèle, sa consommation est enregistrée dans llm_usage (mode `pick`).
 
-import { CORS_HEADERS, HttpError, json, MISCONFIGURED } from '../_shared/anthropic.ts'
+import { CORS_HEADERS, HttpError, json, misconfigured } from '../_shared/anthropic.ts'
 import type { SignedInCheck } from '../_shared/auth.ts'
 import type { BudgetCheck } from '../_shared/budget.ts'
 import { trackUsage, type RecordUsage } from '../_shared/usage.ts'
@@ -115,7 +115,7 @@ async function pick(input: PickInput, deps: Deps, userId: string | null): Promis
       deps.log?.('départage : budget atteint')
       return json({ error: overBudget, code: 'budget' }, 402)
     }
-    if (!deps.apiKey) throw new HttpError(MISCONFIGURED, 500)
+    if (!deps.apiKey) throw misconfigured()
     const id = await pickCandidate(input, { apiKey: deps.apiKey, model: deps.model, fetch: tracked.fetch })
     ok = true
     deps.log?.('départage : réussi', { candidates: input.candidates.length, picked: id !== null, ms: Date.now() - started })
@@ -123,7 +123,7 @@ async function pick(input: PickInput, deps: Deps, userId: string | null): Promis
   } catch (error) {
     if (error instanceof HttpError) {
       deps.log?.('départage : refusé', { status: error.status, message: error.message })
-      return json({ error: error.message, code: 'model' }, error.status)
+      return json({ error: error.message, code: 'model', ...(error.detail ? { detail: error.detail } : {}) }, error.status)
     }
     deps.log?.('départage : erreur', { error: error instanceof Error ? error.name : typeof error })
     return json({ error: 'Le départage des produits a échoué.', code: 'model' }, 500)

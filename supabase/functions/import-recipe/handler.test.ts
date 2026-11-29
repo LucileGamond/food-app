@@ -161,7 +161,7 @@ describe('import-recipe', () => {
   it('signale une configuration incomplète sans télécharger la page', async () => {
     const { deps } = setup()
     const handle = createHandler({ ...deps, apiKey: undefined })
-    expect(await call(handle, { url: PAGE_URL })).toMatchObject({ status: 500, body: { error: 'Le service d’analyse est mal configuré.' } })
+    expect(await call(handle, { url: PAGE_URL })).toMatchObject({ status: 500, body: { error: 'Le service d’analyse est mal configuré.', code: 'MISCONFIGURED', detail: 'ANTHROPIC_API_KEY absente' } })
     expect(deps.fetchPage).not.toHaveBeenCalled()
   })
 
@@ -194,7 +194,7 @@ describe('import-recipe', () => {
   it('répond 500 sans détail sur une erreur imprévue', async () => {
     const { deps } = setup()
     const handle = createHandler({ ...deps, fetchModel: vi.fn(async () => ({ status: 200, ok: true, json: async () => Promise.reject(new Error('boom')) }) as unknown as Response) })
-    expect(await call(handle, { url: PAGE_URL })).toMatchObject({ status: 500, body: { error: 'L’import a échoué.' } })
+    expect(await call(handle, { url: PAGE_URL })).toMatchObject({ status: 500, body: { error: 'L’import a échoué.', code: 'INTERNAL', detail: expect.any(String) } })
     expect(deps.log).toHaveBeenCalledWith('import en erreur', expect.anything())
   })
 
@@ -311,7 +311,7 @@ describe('import-recipe : consommation', () => {
   it('budget du mois atteint : refuse l’import (402) sans appeler le modèle, mais lit encore les titres', async () => {
     const { deps } = setup({ 'https://cuisine.exemple.fr/titre': html('<title>Crêpes</title>') })
     const handle = createHandler({ ...deps, checkBudget: async () => 'Budget atteint.' })
-    expect(await call(handle, { url: PAGE_URL })).toMatchObject({ status: 402, body: { error: 'Budget atteint.' } })
+    expect(await call(handle, { url: PAGE_URL })).toMatchObject({ status: 402, body: { error: 'Budget atteint.', code: 'BUDGET' } })
     expect(deps.fetchModel).not.toHaveBeenCalled()
     expect((await call(handle, { url: 'https://cuisine.exemple.fr/titre', mode: 'title' })).status).toBe(200)
   })

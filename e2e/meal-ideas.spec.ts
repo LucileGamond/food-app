@@ -43,3 +43,43 @@ test('propose des idées de repas et ajoute celles choisies à « À planifier �
   await expect(panel.getByText('Curry de courge')).toBeVisible()
   await expect(panel.getByText('Saumon aux poireaux')).toBeVisible()
 })
+
+test('mode debug : le chevron déplie l’erreur technique de la fonction', async ({ page }) => {
+  await page.route('**/functions/v1/suggest-meals', (route) =>
+    route.fulfill({
+      status: 500,
+      json: { error: 'Le service d’analyse est mal configuré.', code: 'MISCONFIGURED', detail: 'Anthropic 401 : authentication_error : invalid x-api-key' },
+    }),
+  )
+  await page.addInitScript(() => localStorage.setItem('food-app:debug', '1'))
+  await login(page)
+
+  await page.getByRole('button', { name: 'Idées de repas' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Idées de repas' })
+  const alert = dialog.getByRole('alert')
+  await expect(alert).toContainText('Le service d’analyse est mal configuré.')
+  const toggle = alert.getByRole('button', { name: 'Détail technique' })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(alert.getByText('MISCONFIGURED')).toBeHidden()
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(alert).toContainText('HTTP : 500')
+  await expect(alert).toContainText('Code : MISCONFIGURED')
+  await expect(alert).toContainText('Fonction : suggest-meals')
+  await expect(alert).toContainText('Détail : Anthropic 401 : authentication_error : invalid x-api-key')
+  const results = await (await axeFor(page)).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
+  expect(results.violations.map((v) => v.id)).toEqual([])
+})
+
+test('sans mode debug, le message d’erreur reste seul', async ({ page }) => {
+  await page.route('**/functions/v1/suggest-meals', (route) =>
+    route.fulfill({ status: 500, json: { error: 'Le service d’analyse est mal configuré.', code: 'MISCONFIGURED', detail: 'ANTHROPIC_API_KEY absente' } }),
+  )
+  await login(page)
+
+  await page.getByRole('button', { name: 'Idées de repas' }).click()
+  const alert = page.getByRole('dialog', { name: 'Idées de repas' }).getByRole('alert')
+  await expect(alert).toContainText('Le service d’analyse est mal configuré.')
+  await expect(alert.getByRole('button', { name: 'Détail technique' })).toHaveCount(0)
+})

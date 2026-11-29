@@ -382,7 +382,7 @@ describe('handler', () => {
   it('renvoie un message lisible si la clé manque, la taille est introuvable ou tout échoue', async () => {
     const missing = await setup({ apiKey: undefined }).handle(post({ pdf: PDF, size: 'M' }))
     expect(missing.status).toBe(500)
-    expect(await missing.json()).toEqual({ error: 'Le service d’analyse est mal configuré.' })
+    expect(await missing.json()).toEqual({ error: 'Le service d’analyse est mal configuré.', code: 'MISCONFIGURED', detail: 'ANTHROPIC_API_KEY absente' })
 
     const notFound = await setup({ fetchModel: vi.fn(async () => reply({ ...PATTERN, size_found: false, steps: [] })) }).handle(post({ pdf: PDF, size: 'XXL' }))
     expect(notFound.status).toBe(422)
@@ -390,7 +390,7 @@ describe('handler', () => {
     const crash = setup({ fetchModel: vi.fn(async () => new Response('{"content": 42}', { status: 200 })) })
     const crashed = await crash.handle(post({ pdf: PDF, size: 'M' }))
     expect(crashed.status).toBe(500)
-    expect(await crashed.json()).toEqual({ error: 'La lecture a échoué.' })
+    expect(await crashed.json()).toEqual({ error: 'La lecture a échoué.', code: 'INTERNAL', detail: 'TypeError: body.content?.find is not a function' })
   })
 })
 

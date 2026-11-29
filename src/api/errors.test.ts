@@ -1,3 +1,4 @@
+import { forgetAllDetails, detailsFor } from '@/lib/debugMode'
 import { AppError, RecipeInUseError, errorMessage, functionError, rpcError, toAppError } from './errors'
 
 describe('toAppError', () => {
@@ -57,5 +58,65 @@ describe('rpcError', () => {
     expect(rpcError({ code: '22023', message: 'cannot get array length of a scalar' }).message).toBe('Certaines valeurs sont invalides.')
     expect(rpcError({ code: 'P0001', message: 'boom' }, 'Oups').message).toBe('Oups')
     expect(rpcError({ code: '42501', message: 'Connexion requise' }).message).toMatch(/accès/)
+  })
+})
+
+describe('détail technique (mode debug)', () => {
+  const response = (status: number, body: unknown, url = 'http://127.0.0.1:54321/functions/v1/suggest-meals') => {
+    const res = new Response(JSON.stringify(body), { status })
+    Object.defineProperty(res, 'url', { value: url })
+    return res
+  }
+  const httpError = (res: Response) => ({ name: 'FunctionsHttpError', message: 'Edge Function returned a non-2xx status code', context: res })
+
+  beforeEach(() => forgetAllDetails())
+
+  it('garde statut, code, message, fonction et détail renvoyés par la fonction', async () => {
+    const body = { error: 'Le service d’analyse est mal configuré.', code: 'MISCONFIGURED', detail: 'Anthropic 401 : authentication_error' }
+    const error = await functionError(httpError(response(500, body)), 'Échec.', 'ideas')
+    const expected = { status: 500, code: 'MISCONFIGURED', message: body.error, fn: 'suggest-meals', detail: 'Anthropic 401 : authentication_error' }
+    expect(error.debugDetails).toEqual(expected)
+    expect(detailsFor(error.message)).toEqual(expected)
+  })
+
+  it('sans corps lisible : message brut du client, pas de code ni de détail', async () => {
+    const error = await functionError(httpError(response(502, null, 'http://h/functions/v1/plan-week?x=1')), 'Échec.', 'plan')
+    expect(error.debugDetails).toEqual({ status: 502, code: undefined, message: 'FunctionsHttpError : Edge Function returned a non-2xx status code', fn: 'plan-week', detail: undefined })
+    const noUrl = await functionError({ context: new Response('{}', { status: 400 }) }, 'Échec.', 'plan')
+    expect(noUrl.debugDetails).toMatchObject({ status: 400, fn: undefined, message: undefined })
+  })
+
+  it('réseau : la cause de l’échec', async () => {
+    const error = await functionError({ name: 'FunctionsFetchError', message: 'Failed to send a request', context: new TypeError('Failed to fetch') }, 'Échec.', 'ideas')
+    expect(error.debugDetails).toEqual({ message: 'TypeError : Failed to fetch' })
+    expect((await functionError({ name: 'FunctionsRelayError', message: 'Relay Error' }, 'Échec.', 'ideas')).debugDetails).toEqual({ message: 'FunctionsRelayError : Relay Error' })
+    expect((await functionError({ message: 'x' }, 'Échec.', 'ideas')).debugDetails).toEqual({ message: 'Error : x' })
+    expect((await functionError({}, 'Échec.', 'ideas')).debugDetails).toEqual({ message: undefined })
+  })
+
+  it('erreurs Postgres : code, message, détail et indice', () => {
+    expect(toAppError({ code: '42501', message: 'permission denied for table recipes', details: null, hint: 'Vérifie la policy' }).debugDetails).toEqual({
+      code: '42501',
+      message: 'permission denied for table recipes',
+      detail: 'Vérifie la policy',
+    })
+    expect(toAppError({ message: 'TypeError: Failed to fetch' }).debugDetails).toEqual({ code: undefined, message: 'TypeError: Failed to fetch', detail: undefined })
+    expect(toAppError({ code: 'XX000', message: 'boom', details: 'ligne 3', hint: 'essaie' }, 'Oups').debugDetails?.detail).toBe('ligne 3 – essaie')
+    expect(rpcError({ code: 'P0001', message: 'Titre requis', details: 'champ title' }).debugDetails).toEqual({ code: 'P0001', message: 'Titre requis', detail: 'champ title' })
+    expect(toAppError(null).debugDetails).toBeUndefined()
+  })
+
+  it('une erreur sans détail efface celui d’une erreur précédente au même message', () => {
+    toAppError({ code: 'XX000', message: 'boom' }, 'Oups')
+    expect(detailsFor('Oups')).toMatchObject({ code: 'XX000' })
+    void new AppError('Oups')
+    expect(detailsFor('Oups')).toBeUndefined()
+  })
+
+  it('erreur inattendue : son texte brut sous le message générique', () => {
+    errorMessage(new RangeError('trop loin'))
+    expect(detailsFor('Une erreur est survenue.')).toEqual({ message: 'RangeError : trop loin' })
+    errorMessage('texte')
+    expect(detailsFor('Une erreur est survenue.')).toEqual({ message: 'texte' })
   })
 })

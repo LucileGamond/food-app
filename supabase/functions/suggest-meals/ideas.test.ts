@@ -375,12 +375,12 @@ describe('handler', () => {
     expect(await (await createHandler(deps())(post({ today: 'x' }))).json()).toEqual({ error: 'Date invalide.' })
     const missing = await createHandler(deps({ apiKey: undefined }))(post(INPUT))
     expect(missing.status).toBe(500)
-    expect(await missing.json()).toEqual({ error: 'Le service d’analyse est mal configuré.' })
+    expect(await missing.json()).toEqual({ error: 'Le service d’analyse est mal configuré.', code: 'MISCONFIGURED', detail: 'ANTHROPIC_API_KEY absente' })
   })
 
   it('masque une erreur inattendue', async () => {
     const res = await createHandler(deps({ fetchModel: vi.fn(async () => new Response('pas du json')) }))(post(INPUT))
     expect(res.status).toBe(500)
-    expect(await res.json()).toEqual({ error: 'La recherche d’idées a échoué.' })
+    expect(await res.json()).toEqual({ error: 'La recherche d’idées a échoué.', code: 'INTERNAL', detail: expect.stringContaining('SyntaxError') })
   })
 })

@@ -9,6 +9,7 @@ import { ImportChoices } from '@/components/recipes/ImportChoices'
 import { DuplicateRecipeUrlError, errorMessage } from '@/api'
 import { isValidUrl } from '@/lib/meals'
 import { isInstagramUrl, isYoutubeUrl, siteName } from '@/lib/recipes'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 /** Images lues au plus (une recette sur une double page, une longue légende sur plusieurs captures). */
 const MAX_RECIPE_PHOTOS = 4
@@ -339,6 +340,7 @@ export function RecipeImportCard({ initialUrl, initialPhotos, hasContent, onImpo
       {state.kind === 'error' && (
         <p role="alert" className="mt-3 text-sm text-destructive">
           {state.message}
+          <ErrorDebug message={state.message} />
         </p>
       )}
 

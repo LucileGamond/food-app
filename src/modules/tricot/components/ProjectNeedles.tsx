@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { formatNeedle, parseNeedles } from '../lib/needles'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Props {
   needles: number[]
@@ -54,6 +55,7 @@ export function ProjectNeedles({ needles, onSave }: Props) {
         {error && (
           <p role="alert" className="text-xs text-destructive">
             {error}
+            <ErrorDebug message={error} />
           </p>
         )}
       </form>

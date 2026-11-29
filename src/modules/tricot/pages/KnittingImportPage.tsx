@@ -24,6 +24,7 @@ import { formatGauge } from '../lib/gauges'
 import type { KnitPattern } from '../lib/library'
 import { findReading, type StoredReading } from '../lib/readings'
 import { formatShortDate, toIsoDate } from '@/lib/dates'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 /**
  * Nouveau projet : PDF du patron (+ taille, facultative) → étapes lues par le modèle, vérifiées puis enregistrées. Le
@@ -327,6 +328,7 @@ export function KnittingImportPage() {
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
+            <ErrorDebug message={error} />
           </p>
         )}
         <Button type="submit" className="h-10" disabled={reading || (fromLibrary && !pdf && !stored)}>

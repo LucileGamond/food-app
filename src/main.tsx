@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import { createApi } from '@/api'
 import { getSupabase } from '@/api/client'
+import { installDebugToasts } from '@/components/debugToasts'
 import { App } from './App'
 import './index.css'
 
@@ -11,6 +12,8 @@ const dark = window.matchMedia('(prefers-color-scheme: dark)')
 const applyTheme = () => document.documentElement.classList.toggle('dark', dark.matches)
 applyTheme()
 dark.addEventListener('change', applyTheme)
+
+installDebugToasts()
 
 const supabase = getSupabase()
 

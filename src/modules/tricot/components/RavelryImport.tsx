@@ -13,6 +13,7 @@ import { useAsync } from '@/hooks/useAsync'
 import { compressImage } from '@/lib/image'
 import { importSourceText, importTarget, pdfMissingText, ravelryImportFields, savedFields, type KnitPattern, type RavelryImportItem } from '../lib/library'
 import { CloseIcon, DoneIcon, LinkIcon } from './KnitIcons'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 type Status = { kind: 'waiting' } | { kind: 'saving' } | { kind: 'added'; text: string; note: string | null } | { kind: 'failed'; error: string }
 
@@ -123,6 +124,7 @@ export function RavelryImport({ library, onDone }: Props) {
           {loadError ? (
             <p role="alert" className="text-sm text-destructive">
               {loadError}
+              <ErrorDebug message={loadError} />
             </p>
           ) : !items ? (
             <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">

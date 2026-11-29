@@ -27,6 +27,7 @@ import { EMPTY_YARN, MAX_YARNS, parseYarn, toYarnDraft, totalLength, YARN_TEXT_M
 import { Fold } from './Fold'
 import { HelpTip } from './HelpTip'
 import { decimal } from '@/lib/text'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 export interface ProjectInfo {
   yarns: Yarn[]
@@ -195,6 +196,7 @@ export function YarnDialog({
           {error && (
             <p role="alert" className="text-sm text-destructive">
               {error}
+              <ErrorDebug message={error} />
             </p>
           )}
 
@@ -259,6 +261,7 @@ function GaugeForm({ info, onSave }: { info: ProjectInfo; onSave: (patternGauge:
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
       {/* Un bouton gris sans raison laisse croire à une panne : on dit pourquoi. */}

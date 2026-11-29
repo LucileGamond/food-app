@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { NativeSelect } from '@/components/ui/native-select'
 import { HelpTip } from './HelpTip'
 import { plural } from '@/lib/text'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Props {
   /** Mailles au début : saisies, ou déduites de la fin du patron (null : inconnues). */
@@ -87,6 +88,7 @@ export function StepStartStitches({ start, set, previous, fromPattern, onSave }:
         {error && (
           <p role="alert" className="text-xs text-destructive">
             {error}
+            <ErrorDebug message={error} />
           </p>
         )}
       </form>

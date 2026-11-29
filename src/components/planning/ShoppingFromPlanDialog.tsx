@@ -15,6 +15,7 @@ import { addDays, formatDay, type IsoDate } from '@/lib/dates'
 import { slotLabel, SLOTS, type Meal } from '@/lib/meals'
 import { isLeftover, mealSource, type MealSource } from '@/lib/shoppingFromPlan'
 import { cn } from '@/lib/utils'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Props {
   open: boolean
@@ -101,7 +102,13 @@ export function ShoppingFromPlanDialog({ open, onOpenChange, today }: Props) {
             <>
               {loadError ? (
                 <div role="alert" className="space-y-2 text-sm">
-                  <p className="text-destructive">{loadError}</p>
+                  <p className="text-destructive">
+
+                    {loadError}
+
+                    <ErrorDebug message={loadError} />
+
+                  </p>
                   <Button variant="outline" size="sm" onClick={load}>
                     <RefreshCw /> Réessayer
                   </Button>

@@ -10,10 +10,12 @@ import { PageHeader } from '@/components/PageHeader'
 import { LoadError } from '@/components/LoadError'
 import { LlmUsageSettings } from '@/components/LlmUsageSettings'
 import { useSettings } from '@/app/SettingsContext'
+import { setDebugMode, useDebugMode } from '@/lib/debugMode'
 import { MealRulesSettings } from '@/modules/repas/components/MealRulesSettings'
 import { RavelrySettings } from '@/modules/tricot/components/RavelrySettings'
 import { CONTAINER_NAME_MAX, MAX_CONTAINERS, parseContainers, toContainerDraft, type ContainerDraft, type WaterContainer } from '@/lib/hydration'
 import { isPageEnabled, NOTIFICATION_TOPICS, PAGES, parseGoalLiters, toggleNotification, togglePage, MAX_GOAL_ML, MIN_GOAL_ML } from '@/lib/settings'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
   const id = `section-${title}`
@@ -162,6 +164,7 @@ function ContainersForm({ containers, onSave }: { containers: WaterContainer[]; 
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
     </form>
@@ -171,6 +174,7 @@ function ContainersForm({ containers, onSave }: { containers: WaterContainer[]; 
 export function SettingsPage() {
   const { settings, loading, ready, loadError, reload, update, notifications } = useSettings()
   const { status, busy, enable, disable } = notifications
+  const debug = useDebugMode()
 
   if (loading) {
     return (
@@ -274,6 +278,18 @@ export function SettingsPage() {
         )}
 
         <LlmUsageSettings />
+
+        <Section title="Avancé" description="Réglage propre à cet appareil.">
+          <ul>
+            <Toggle
+              id="debug-mode"
+              label="Mode debug"
+              description="Sous chaque message d’erreur, un chevron déplie l’erreur technique (code HTTP, code, message brut, fonction appelée)."
+              checked={debug}
+              onChange={setDebugMode}
+            />
+          </ul>
+        </Section>
       </div>
     </>
   )

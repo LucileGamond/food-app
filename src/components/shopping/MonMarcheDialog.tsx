@@ -37,6 +37,7 @@ import {
   type PreparedLine,
   type Summary,
 } from '@/lib/monmarcheSend'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Props {
   open: boolean
@@ -195,6 +196,7 @@ export function MonMarcheDialog({ open, onOpenChange, items, onAdded }: Props) {
         {error && (
           <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
             {error}
+            <ErrorDebug message={error} />
           </p>
         )}
 

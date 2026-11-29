@@ -95,7 +95,7 @@ describe('createModelHandler : consommation', () => {
     const { handler, deps, recordUsage } = setup({ checkBudget })
     const response = await handler(post({}))
     expect(response.status).toBe(402)
-    expect(await response.json()).toEqual({ error: 'Budget atteint.' })
+    expect(await response.json()).toEqual({ error: 'Budget atteint.', code: 'BUDGET' })
     expect(deps.fetchModel).not.toHaveBeenCalled()
     expect(recordUsage).not.toHaveBeenCalled()
 

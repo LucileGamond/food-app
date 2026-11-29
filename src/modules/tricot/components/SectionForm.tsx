@@ -12,6 +12,7 @@ import { SegmentedRadio } from './SegmentedRadio'
 import { guessStitches } from '../lib/stitches'
 import { formatNeedle } from '../lib/needles'
 import { formatStitches, formToSection, MAX_ACTIONS, sectionToForm, type SectionForm as Form, type SectionKind, type StepSection } from '../lib/pattern'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 const STARTS: { value: Form['start']; label: string }[] = [
   { value: 'after', label: 'À la suite' },
@@ -180,6 +181,7 @@ export function SectionForm({ section, onSave, onCancel, needle }: Props) {
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
       <div className="flex flex-wrap gap-2">

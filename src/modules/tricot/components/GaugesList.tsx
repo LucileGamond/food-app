@@ -12,6 +12,7 @@ import { formatNeedle, parseNeedle } from '../lib/needles'
 import { HelpTip } from './HelpTip'
 import { Note } from './Note'
 import { decimal } from '@/lib/text'
+import { ErrorDebug } from '@/components/ErrorDebug'
 
 interface Props {
   /** Les échantillons du projet : la seule source pour tous les calculs. */
@@ -101,6 +102,7 @@ function GaugeForm({ gauge, taken, needles, onSave, onCancel }: { gauge: Project
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
+          <ErrorDebug message={error} />
         </p>
       )}
       <div className="flex flex-wrap gap-2">
