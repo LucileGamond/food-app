@@ -52,6 +52,11 @@ export interface MmProduct {
   antiGaspi?: boolean
   producer?: string | null
   image?: string | null
+  /** Promo en cours : prix d'avant (centimes) et fin (ms). */
+  promo?: { originalPrice: number; until: number | null } | null
+  /** Date de consommation annoncée (ms) ; à défaut, jours de fraîcheur garantis. */
+  consumptionDate?: number | null
+  freshnessDays?: number | null
 }
 
 // ---------------------------------------------------------------------------
@@ -256,6 +261,8 @@ export interface MatchedItem {
   itemId: string
   quantity: number | null
   unit: string | null
+  /** Unités réglées à la main : remplacent le calcul pour cet article. */
+  units?: number
   product: MmProduct
 }
 
@@ -270,9 +277,11 @@ export interface CartLine {
 export function cartLines(items: readonly MatchedItem[]): CartLine[] {
   const groups = new Map<string, MatchedItem[]>()
   for (const item of items) groups.set(item.product.id, [...(groups.get(item.product.id) ?? []), item])
-  return [...groups.values()].map((group) => ({
-    product: group[0].product,
-    itemIds: group.map((i) => i.itemId),
-    quantity: cartQuantity(group, group[0].product),
-  }))
+  return [...groups.values()].map((group) => {
+    const manual = group.reduce((sum, i) => sum + (i.units ?? 0), 0)
+    const computed = group.filter((i) => i.units === undefined)
+    const rest = computed.length > 0 ? cartQuantity(computed, group[0].product) : { quantity: 0, flag: null, rounded: false }
+    const quantity: CartQuantity = { ...rest, quantity: rest.quantity + manual }
+    return { product: group[0].product, itemIds: group.map((i) => i.itemId), quantity }
+  })
 }

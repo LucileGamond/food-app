@@ -1,4 +1,4 @@
-import { ChevronDown, ExternalLink, Loader2, ShoppingCart } from 'lucide-react'
+import { ChevronDown, ExternalLink, Loader2, Minus, Plus, ShoppingCart } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { AppError, errorMessage } from '@/api'
 import { AiIcon } from '@/components/AiIcon'
@@ -299,9 +299,25 @@ const KIND_LABELS: Record<PreparedLine['kind'], string> = {
   memorized: 'Habituel',
 }
 
-function ProductCard({ product, item, muted }: { product: MmProduct; item: ShoppingItem; muted?: boolean }) {
-  const facts = productFacts(product, item)
-  const badges = [isBio(product) && 'Bio', product.labelRouge && 'Label rouge', product.antiGaspi && 'Anti-gaspi'].filter(
+interface ProductCardProps {
+  product: MmProduct
+  item: ShoppingItem
+  muted?: boolean
+  units?: number
+  /** Rend la quantité réglable avec − et +. */
+  onUnits?: (units: number) => void
+}
+
+function ProductCard({ product, item, muted, units, onUnits }: ProductCardProps) {
+  const facts = productFacts(product, item, units)
+  const count = facts.quantity.quantity
+  const stock = product.availableQuantity
+  const badges = [
+    facts.promo && `Promo −${facts.promo.percent} %`,
+    isBio(product) && 'Bio',
+    product.labelRouge && 'Label rouge',
+    product.antiGaspi && 'Anti-gaspi',
+  ].filter(
     (b): b is string => Boolean(b),
   )
   const where = [product.origin, product.producer].filter(Boolean).join(' · ')
@@ -325,11 +341,51 @@ function ProductCard({ product, item, muted }: { product: MmProduct; item: Shopp
           </p>
         )}
         {where && <p className="text-muted-foreground">{where}</p>}
-        {offer && <p className="text-muted-foreground">{offer}</p>}
-        <p>
-          Envoyé : {facts.quantity.quantity} ×{facts.total ? ` = ${facts.total}` : ''}
-          {facts.quantity.flag && <span className="text-muted-foreground"> (quantité à vérifier)</span>}
-        </p>
+        {offer && (
+          <p className="text-muted-foreground">
+            {offer}
+            {facts.promo && (
+              <>
+                {' '}
+                <s>{facts.promo.was}</s>
+                {facts.promo.until && ` jusqu’au ${facts.promo.until}`}
+              </>
+            )}
+          </p>
+        )}
+        {facts.freshness && <p className="text-muted-foreground">{facts.freshness[0].toUpperCase() + facts.freshness.slice(1)}</p>}
+        {onUnits ? (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Button
+              variant="outline"
+              size="icon-sm"
+              aria-label={`Une unité de moins pour ${item.name}`}
+              disabled={count <= 1}
+              onClick={() => onUnits(count - 1)}
+            >
+              <Minus aria-hidden />
+            </Button>
+            <span className="min-w-6 text-center font-medium tabular-nums" aria-live="polite" aria-label={`${count} ${count > 1 ? 'unités' : 'unité'} pour ${item.name}`}>
+              {count}
+            </span>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              aria-label={`Une unité de plus pour ${item.name}`}
+              disabled={stock !== undefined && count >= stock}
+              onClick={() => onUnits(count + 1)}
+            >
+              <Plus aria-hidden />
+            </Button>
+            {facts.total && <span>= {facts.total}</span>}
+            {facts.quantity.flag && <span className="text-muted-foreground">(quantité à vérifier)</span>}
+          </div>
+        ) : (
+          <p>
+            Envoyé : {count} ×{facts.total ? ` = ${facts.total}` : ''}
+            {facts.quantity.flag && <span className="text-muted-foreground"> (quantité à vérifier)</span>}
+          </p>
+        )}
         {facts.lowStock !== null && <p className="text-destructive">Plus que {facts.lowStock} en stock</p>}
       </div>
     </div>
@@ -344,9 +400,10 @@ interface ProductChoiceProps {
   onSearch: () => Promise<void>
   onChoose: (productId: string) => void
   onSkip: () => void
+  onUnits: (units: number) => void
 }
 
-function ProductChoice({ line, needsSearch, loading, onSearch, onChoose, onSkip }: ProductChoiceProps) {
+function ProductChoice({ line, needsSearch, loading, onSearch, onChoose, onSkip, onUnits }: ProductChoiceProps) {
   const [open, setOpen] = useState(false)
   const [showMore, setShowMore] = useState(false)
   const name = line.item.name
@@ -383,7 +440,7 @@ function ProductChoice({ line, needsSearch, loading, onSearch, onChoose, onSkip 
   return (
     <div className="space-y-2">
       <div role="group" aria-label={`Produit pour ${name}`}>
-        <ProductCard product={shown} item={line.item} muted={!line.choice} />
+        <ProductCard product={shown} item={line.item} muted={!line.choice} units={line.units} onUnits={line.choice ? onUnits : undefined} />
       </div>
       {!line.choice && <p className="text-sm text-muted-foreground">Pas envoyé.</p>}
       <div className="flex flex-wrap gap-2">
@@ -463,7 +520,8 @@ function ReviewStep({ lines, pickFailed, usualIds, searchDeps, onChange, onSend 
   function choose(line: PreparedLine, productId: string) {
     const next = chooseCandidate(line, productId)
     const changed = next.choice?.id !== line.memorized?.mm_product_id
-    update(line.item.id, { ...next, remember: line.kind === 'memorized' ? changed : line.remember })
+    const units = next.choice?.id === line.choice?.id ? line.units : undefined
+    update(line.item.id, { ...next, units, remember: line.kind === 'memorized' ? changed : line.remember })
   }
 
   async function search(line: PreparedLine) {
@@ -487,6 +545,7 @@ function ReviewStep({ lines, pickFailed, usualIds, searchDeps, onChange, onSend 
       onSearch={() => search(line)}
       onChoose={(id) => choose(line, id)}
       onSkip={() => update(line.item.id, { choice: null, remember: line.kind === 'memorized' ? false : line.remember })}
+      onUnits={(units) => update(line.item.id, { units })}
     />
   )
 

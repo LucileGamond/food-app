@@ -7,6 +7,7 @@ import {
   findCandidates,
   habitualSlot,
   isBio,
+  isRelevant,
   memoryRows,
   needsReview,
   parseFillResult,
@@ -60,7 +61,7 @@ function deps(
       .map((p) => [p.slug!, p]),
   )
   return {
-    search: vi.fn(async (q: string) => (catalog[q] ?? []).map((p) => ({ slug: p.slug!, name: p.name }))),
+    search: vi.fn(async (q: string) => (catalog[q] ?? []).map((p) => ({ slug: p.slug!, name: `${q} ${p.name}` }))),
     products: vi.fn(async (slugs: string[]) => slugs.map((s) => bySlug.get(s) ?? null)),
     pick,
   }
@@ -112,6 +113,9 @@ describe('lecture des réponses', () => {
         weightPrice: { weight: 0.75, unitPrice: 479, unit: 'kg' },
         itemDefinition: { type: 'pieceWeight', weight: { value: 0.75, unit: 'kg' } },
         packSize: 2,
+        promo: { originalPrice: 449, until: 1796252399999 },
+        consumptionDate: 1796767199000,
+        freshnessDays: 3,
       }),
     ).toEqual({
       id: 'p1',
@@ -123,6 +127,10 @@ describe('lecture des réponses', () => {
       weightPrice: { weight: 0.75, unitPrice: 479, unit: 'kg' },
       itemDefinition: { type: 'pieceWeight', weight: { value: 0.75, unit: 'kg' } },
       packSize: 2,
+      availableQuantity: undefined,
+      promo: { originalPrice: 449, until: 1796252399999 },
+      consumptionDate: 1796767199000,
+      freshnessDays: 3,
     })
   })
 
@@ -139,6 +147,10 @@ describe('lecture des réponses', () => {
       weightPrice: null,
       itemDefinition: { type: 'piece' },
       packSize: undefined,
+      availableQuantity: undefined,
+      promo: null,
+      consumptionDate: null,
+      freshnessDays: null,
     })
     expect(toProduct({ id: 'p1' })).toBeNull()
     expect(parseProducts({ products: [null, { id: 'a', name: 'A' }] }).map((p) => p?.id ?? null)).toEqual([null, 'a'])
@@ -459,7 +471,30 @@ describe('productFacts', () => {
       quantity: { quantity: 2, flag: null, rounded: true },
       total: euros(498),
       lowStock: null,
+      promo: null,
+      freshness: null,
     })
+  })
+
+  it('unités réglées à la main : remplacent le calcul', () => {
+    expect(productFacts(kilo, { quantity: 1.5, unit: 'kg' }, 5)).toMatchObject({
+      quantity: { quantity: 5, flag: null, rounded: false },
+      total: euros(249 * 5),
+    })
+  })
+
+  it('promo : prix d’avant, réduction arrondie et fin', () => {
+    const promo = productFacts({ ...kilo, promo: { originalPrice: 349, until: Date.UTC(2026, 11, 2, 22, 59) } }, { quantity: 1, unit: 'kg' })
+    expect(promo.promo).toEqual({ was: euros(349), percent: 29, until: '2 déc.' })
+    expect(productFacts({ ...kilo, promo: { originalPrice: 349, until: null } }, { quantity: 1, unit: 'kg' }).promo?.until).toBeNull()
+    expect(productFacts({ ...kilo, itemPrice: undefined, promo: { originalPrice: 349, until: null } }, { quantity: 1, unit: 'kg' }).promo).toBeNull()
+  })
+
+  it('péremption : date à Paris, à défaut fraîcheur garantie', () => {
+    const at = (overrides: Partial<MmProduct>) => productFacts({ ...kilo, ...overrides }, { quantity: 1, unit: 'kg' }).freshness
+    expect(at({ consumptionDate: 1796767199000, freshnessDays: 3 })).toBe('à consommer jusqu’au 8 déc.')
+    expect(at({ consumptionDate: null, freshnessDays: 3 })).toBe('fraîcheur garantie 3 j')
+    expect(at({})).toBeNull()
   })
 
   it('ramène un prix au gramme ou au centilitre au kilo ou au litre', () => {
@@ -483,5 +518,47 @@ describe('productFacts', () => {
   it('signale un stock qui ne couvre pas la quantité envoyée', () => {
     expect(productFacts({ ...kilo, availableQuantity: 1 }, { quantity: 3, unit: 'kg' }).lowStock).toBe(1)
     expect(productFacts({ ...kilo, availableQuantity: 3 }, { quantity: 3, unit: 'kg' }).lowStock).toBeNull()
+  })
+})
+
+describe('isRelevant', () => {
+  it.each([
+    ['Licorne', 'La Terrine de canard à l’ancienne', false],
+    ['Lait', 'Le Lait demi-écrémé UHT', true],
+    ['Tomates cerises', 'La Tomate cerise rouge', true],
+    ['Œufs', 'Les oeufs frais x6', true],
+    ['Pommes de terre', 'Les Pommes de terre à chair ferme', true],
+    ['Farine', 'Le Chocolat au lait', false],
+    ['Lait', 'Le Lait-de-coco', true],
+    ['œ', 'Terrine', true],
+  ])('%s → « %s » : %s', (query, name, expected) => {
+    expect(isRelevant(query, name)).toBe(expected)
+  })
+
+  it('findCandidates écarte les résultats sans rapport : article introuvable', async () => {
+    const d = deps({})
+    d.search = vi.fn(async () => [{ slug: 'terrine-slug', name: 'La Terrine de canard' }])
+    expect(await findCandidates('Licorne', [], d)).toEqual({ ranked: [], pickFailed: false })
+    expect(d.products).not.toHaveBeenCalled()
+  })
+})
+
+describe('planCart avec unités réglées', () => {
+  const farine = product('farine', { itemDefinition: { type: 'pieceWeight', weight: { value: 1, unit: 'kg' } } })
+  const line = (id: string, quantity: number, units?: number) => ({
+    item: { id, quantity, unit: 'kg' } as ShoppingItem,
+    choice: farine,
+    units,
+  })
+
+  it('les unités réglées remplacent le calcul, les autres articles du même produit s’y ajoutent', () => {
+    const [cart] = planCart([line('a', 0.3, 4), line('b', 1.5)] as PreparedLine[])
+    expect(cart.quantity).toEqual({ quantity: 6, flag: null, rounded: true })
+    expect(cart.itemIds).toEqual(['a', 'b'])
+  })
+
+  it('tous réglés : somme exacte, sans arrondi signalé', () => {
+    const [cart] = planCart([line('a', 0.3, 4), line('b', 1.5, 1)] as PreparedLine[])
+    expect(cart.quantity).toEqual({ quantity: 5, flag: null, rounded: false })
   })
 })

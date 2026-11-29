@@ -72,6 +72,11 @@ export interface ProductDetail {
   itemDefinition: Record<string, unknown> | null
   granularity: unknown
   packSize: unknown
+  /** Promo en cours : prix d'avant (centimes) et fin (ms) ; null sans réduction réelle. */
+  promo: { originalPrice: number; until: number | null } | null
+  /** Date de consommation annoncée (ms) et jours de fraîcheur garantis. */
+  consumptionDate: number | null
+  freshnessDays: number | null
 }
 
 export interface DeliverySlot {
@@ -411,6 +416,9 @@ function toProduct(raw: Json, slug: string | null): ProductDetail | null {
   const name = str(raw.name)
   if (!id || !name) return null
   const weight = asObject(raw.weightPrice)
+  const promo = asObject(raw.promo)
+  const itemPrice = num(raw.itemPrice)
+  const originalPrice = num(promo.itemOriginalPrice)
   return {
     id,
     slug: str(raw.slug) ?? slug,
@@ -420,11 +428,17 @@ function toProduct(raw: Json, slug: string | null): ProductDetail | null {
     enabled: raw.enabled === true,
     availableQuantity: num(raw.availableQuantity),
     shortage: str(raw.shortage),
-    itemPrice: num(raw.itemPrice),
+    itemPrice,
     weightPrice: raw.weightPrice ? { weight: num(weight.weight), unitPrice: num(weight.unitPrice), unit: str(weight.unit) } : null,
     itemDefinition: raw.itemDefinition && typeof raw.itemDefinition === 'object' ? (raw.itemDefinition as Json) : null,
     granularity: raw.granularity ?? null,
     packSize: raw.packSize ?? null,
+    promo:
+      promo.active === true && originalPrice !== null && itemPrice !== null && originalPrice > itemPrice
+        ? { originalPrice, until: num(asObject(promo.conditions).endDate) }
+        : null,
+    consumptionDate: num(raw.consumptionDate),
+    freshnessDays: num(raw.freshnessWarranty),
   }
 }
 

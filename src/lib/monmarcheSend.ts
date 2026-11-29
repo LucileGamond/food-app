@@ -102,6 +102,8 @@ export function toProduct(raw: unknown): MmProduct | null {
         ...(num(weight.value) !== null && str(weight.unit) ? { weight: { value: num(weight.value)!, unit: str(weight.unit)! } } : {}),
       }
     : undefined
+  const promo = obj(p.promo)
+  const originalPrice = num(promo.originalPrice)
   return {
     id,
     name,
@@ -113,6 +115,9 @@ export function toProduct(raw: unknown): MmProduct | null {
     itemDefinition,
     packSize: num(p.packSize) ?? undefined,
     availableQuantity: num(p.availableQuantity) ?? undefined,
+    promo: originalPrice !== null ? { originalPrice, until: num(promo.until) } : null,
+    consumptionDate: num(p.consumptionDate),
+    freshnessDays: num(p.freshnessDays),
   }
 }
 
@@ -176,6 +181,8 @@ export interface PreparedLine {
   choice: MmProduct | null
   /** Le choix sera mémorisé pour le foyer à l'envoi. */
   remember: boolean
+  /** Nombre d'unités réglé à la main ; absent = calculé d'après la quantité de la liste. */
+  units?: number
 }
 
 export interface SearchDeps {
@@ -203,8 +210,21 @@ function packaging(product: MmProduct): string | undefined {
  * Candidats disponibles pour un article, classés (règle 4) ; à égalité parfaite, l'IA choisit celui qui
  * correspond le mieux au nom de l'article et il passe en tête.
  */
+const words = (text: string) => productKey(text).split(/[^a-z0-9]+/).filter((w) => w.length >= 3)
+
+/**
+ * La recherche Mon Marché répond toujours, même sans rapport (« Licorne » → terrines) : on ne garde que les
+ * produits dont le nom contient au moins un mot de l'article. Un article sans mot de 3 lettres n'est pas filtré.
+ */
+export function isRelevant(query: string, productName: string): boolean {
+  const wanted = words(query)
+  if (wanted.length === 0) return true
+  const name = new Set(words(productName))
+  return wanted.some((w) => name.has(w))
+}
+
 export async function findCandidates(name: string, usualIds: readonly string[], deps: SearchDeps): Promise<Candidates> {
-  const hits = (await deps.search(name)).slice(0, CANDIDATES_PER_ITEM)
+  const hits = (await deps.search(name)).filter((h) => isRelevant(name, h.name)).slice(0, CANDIDATES_PER_ITEM)
   if (hits.length === 0) return { ranked: [], pickFailed: false }
   const details = await deps.products(hits.map((h) => h.slug))
   const products = details.flatMap((p, i) => {
@@ -318,6 +338,7 @@ export function planCart(lines: readonly PreparedLine[]): CartLine[] {
               itemId: l.item.id,
               quantity: l.item.quantity,
               unit: l.item.unit,
+              units: l.units,
               product: l.choice,
             },
           ]
@@ -455,13 +476,17 @@ export interface ProductFacts {
   total: string | null
   /** Stock restant quand il ne couvre pas la quantité envoyée. */
   lowStock: number | null
+  /** Prix d'avant, réduction en % et fin de la promo. */
+  promo: { was: string; percent: number; until: string | null } | null
+  /** « 8 déc. », ou « fraîcheur garantie 3 j » sans date. */
+  freshness: string | null
 }
 
 const BASE_UNIT: Readonly<Record<string, string>> = { kg: 'kg', g: 'kg', l: 'l', cl: 'l', ml: 'l' }
 
 /** Ce qu'il faut savoir d'un produit pour un article : prix, conditionnement, quantité envoyée, stock. */
-export function productFacts(product: MmProduct, item: Pick<ShoppingItem, 'quantity' | 'unit'>): ProductFacts {
-  const quantity = cartQuantity([{ quantity: item.quantity, unit: item.unit }], product)
+export function productFacts(product: MmProduct, item: Pick<ShoppingItem, 'quantity' | 'unit'>, units?: number): ProductFacts {
+  const quantity = units !== undefined ? { quantity: units, flag: null, rounded: false } : cartQuantity([{ quantity: item.quantity, unit: item.unit }], product)
   const compared = comparablePrice(product)
   const base = product.weightPrice ? BASE_UNIT[product.weightPrice.unit] : undefined
   const unitPrice = compared?.basis === 'weight' && base ? `${euros(compared.cents)}/${base}` : null
@@ -474,5 +499,20 @@ export function productFacts(product: MmProduct, item: Pick<ShoppingItem, 'quant
     quantity,
     total: product.itemPrice !== undefined ? euros(product.itemPrice * quantity.quantity) : null,
     lowStock: stock !== undefined && stock < quantity.quantity ? stock : null,
+    promo:
+      product.promo && product.itemPrice !== undefined
+        ? {
+            was: euros(product.promo.originalPrice),
+            percent: Math.round((1 - product.itemPrice / product.promo.originalPrice) * 100),
+            until: product.promo.until !== null ? shortDate(product.promo.until) : null,
+          }
+        : null,
+    freshness: product.consumptionDate
+      ? `à consommer jusqu’au ${shortDate(product.consumptionDate)}`
+      : product.freshnessDays
+        ? `fraîcheur garantie ${product.freshnessDays} j`
+        : null,
   }
 }
+
+const shortDate = (ms: number) => new Intl.DateTimeFormat('fr-FR', { timeZone: PARIS, day: 'numeric', month: 'short' }).format(ms)

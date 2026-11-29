@@ -239,7 +239,7 @@ describe('MonMarcheDialog', () => {
 
     const shown = screen.getByRole('group', { name: 'Produit pour Citron' })
     expect(shown).toHaveTextContent('Citron 0')
-    for (const text of ['Bio', 'Label rouge', 'Anti-gaspi', 'France · Biofrais', 'Envoyé : 3 ×', 'Plus que 2 en stock']) {
+    for (const text of ['Bio', 'Label rouge', 'Anti-gaspi', 'France · Biofrais', '= 3,00 €', 'Plus que 2 en stock']) {
       expect(shown).toHaveTextContent(text)
     }
     expect(shown.querySelector('img')).toHaveAttribute('src', 'https://img.test/c0.jpg')
@@ -256,6 +256,44 @@ describe('MonMarcheDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Alternatives (5) pour Citron' }))
     const alternatives = within(screen.getByRole('list', { name: 'Alternatives pour Citron' })).getAllByRole('listitem')
     expect(alternatives.map((li) => li.querySelector('p')?.textContent)).toEqual(['Citron 0', 'Citron 1', 'Citron 2'])
+  })
+
+  it('règle la quantité avec − et +, bornée à 1 et au stock ; changer de produit la remet au calcul', async () => {
+    const { api, user } = setup([LAIT])
+    withCatalog(api, { Lait: [{ ...brique, availableQuantity: 3 }, bouteille] })
+    await toReview(user)
+    const minus = screen.getByRole('button', { name: 'Une unité de moins pour Lait' })
+    const plus = screen.getByRole('button', { name: 'Une unité de plus pour Lait' })
+    expect(minus).toBeDisabled()
+    await user.click(plus)
+    await user.click(plus)
+    expect(screen.getByLabelText('3 unités pour Lait')).toBeInTheDocument()
+    expect(plus).toBeDisabled()
+    await user.click(minus)
+    expect(screen.getByRole('group', { name: 'Produit pour Lait' })).toHaveTextContent('= 6,00 €')
+
+    api.monmarche.fill.mockResolvedValue({ results: [{ id: 'brique', status: 'added' }], interrupted: null, cart: null })
+    await user.click(screen.getByRole('button', { name: 'Alternatives (1) pour Lait' }))
+    await user.click(screen.getByRole('button', { name: 'Choisir « Lait bouteille » pour Lait' }))
+    expect(screen.getByLabelText('1 unité pour Lait')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Alternatives (1) pour Lait' }))
+    await user.click(screen.getByRole('button', { name: 'Choisir « Lait entier 1 l » pour Lait' }))
+    await user.click(screen.getByRole('button', { name: 'Une unité de plus pour Lait' }))
+    await user.click(screen.getByRole('button', { name: 'Envoyer 1 article' }))
+    await waitFor(() =>
+      expect(api.monmarche.fill).toHaveBeenCalledWith(expect.anything(), 'dim', [{ id: 'brique', quantity: 2 }]),
+    )
+  })
+
+  it('montre la promo et la date de consommation', async () => {
+    const { api, user } = setup([LAIT])
+    withCatalog(api, {
+      Lait: [{ ...brique, itemPrice: 250, promo: { originalPrice: 500, until: Date.UTC(2026, 11, 2, 22) }, consumptionDate: Date.UTC(2026, 11, 8, 21) }],
+    })
+    await toReview(user)
+    const shown = screen.getByRole('group', { name: 'Produit pour Lait' })
+    for (const text of ['Promo −50 %', '5,00 €', 'jusqu’au 2 déc.', 'À consommer jusqu’au 8 déc.']) expect(shown).toHaveTextContent(text)
+    expect(shown.querySelector('s')).toHaveTextContent('5,00 €')
   })
 
   it('reprend un article écarté', async () => {

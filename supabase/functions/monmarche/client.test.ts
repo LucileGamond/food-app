@@ -76,6 +76,9 @@ const DETAIL = {
   itemDefinition: { type: 'pieceWeight' },
   granularity: 1,
   packSize: 1,
+  consumptionDate: 1796767199000,
+  freshnessWarranty: 3,
+  promo: { active: true, itemOriginalPrice: 449, conditions: { endDate: 1796252399999 } },
 }
 
 function client(fetchImpl: ReturnType<typeof fakeFetch>, key = { current: DEFAULT_CONSTRUCTOR_KEY }) {
@@ -347,8 +350,20 @@ describe('getProduct', () => {
       itemDefinition: { type: 'pieceWeight' },
       granularity: 1,
       packSize: 1,
+      promo: { originalPrice: 449, until: 1796252399999 },
+      consumptionDate: 1796767199000,
+      freshnessDays: 3,
     })
     expect(headersOf(doFetch.mock.calls[0][1]!).Authorization).toBeUndefined()
+  })
+
+  it.each([
+    ['inactive', { active: false, itemOriginalPrice: 449 }],
+    ['sans prix d’avant', { active: true }],
+    ['prix d’avant pas plus cher', { active: true, itemOriginalPrice: 359 }],
+  ])('promo %s : ignorée', async (_label, promo) => {
+    const doFetch = fakeFetch(on('GET', '/api/articleDetailBySlug/', () => ok({ ...DETAIL, promo })))
+    expect((await client(doFetch).getProduct('pommes-de-terre')).promo).toBeNull()
   })
 
   it('produit indisponible et champs absents : valeurs nulles, slug demandé gardé', async () => {
@@ -367,6 +382,9 @@ describe('getProduct', () => {
       itemDefinition: null,
       granularity: null,
       packSize: null,
+      promo: null,
+      consumptionDate: null,
+      freshnessDays: null,
     })
   })
 
