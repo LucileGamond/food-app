@@ -144,16 +144,23 @@ test('remplit le panier Mon Marché depuis une liste : créneau, revue, envoi, r
   // Le mot de passe n'est conservé nulle part dans le navigateur.
   expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain('secret')
 
-  // Envoi suivant : la farine est mémorisée pour le foyer, elle ne repasse pas par la revue.
+  // Seule la farine, vraiment ajoutée, est cochée ; le lait indisponible et la licorne restent à acheter.
   await dialog.getByRole('button', { name: 'Fermer' }).first().click()
+  const caddie = page.getByRole('region', { name: /Dans le caddie/ })
+  await expect(caddie).toContainText('Farine')
+  await expect(caddie).not.toContainText('Lait')
+  await expect(caddie).not.toContainText('Licorne')
+
+  // Envoi suivant : sans la farine cochée ; le lait est mémorisé pour le foyer, il ne repasse pas par la revue.
   await page.getByRole('button', { name: 'Remplir mon panier Mon Marché' }).click()
+  await expect(dialog).toContainText('2 articles non cochés')
   await dialog.getByLabel('E-mail Mon Marché').fill('lucile@example.test')
   await dialog.getByLabel('Mot de passe Mon Marché').fill('secret')
   await dialog.getByRole('button', { name: 'Voir les créneaux' }).click()
   await expect(dialog.getByRole('button', { name: /dim\. 29 nov\./ })).toContainText('Comme la dernière fois')
   await dialog.getByRole('button', { name: /dim\. 29 nov\./ }).click()
-  await expect(dialog.getByRole('button', { name: '2 produits habituels' })).toBeVisible()
-  await expect(dialog.getByRole('list', { name: 'Produits à vérifier' })).not.toContainText('Farine')
+  await expect(dialog.getByRole('button', { name: '1 produit habituel' })).toBeVisible()
+  await expect(dialog.getByRole('list', { name: 'Produits à vérifier' })).not.toContainText('Lait')
 })
 
 test('mauvais mot de passe ou aucun créneau : rien n’est envoyé', async ({ page }) => {

@@ -43,6 +43,8 @@ interface Props {
   onOpenChange: (open: boolean) => void
   /** Articles non cochés de la liste, figés à l'ouverture (règle : l'envoi part de l'état de la liste au lancement). */
   items: ShoppingItem[]
+  /** Articles de la liste effectivement mis au panier : la page les coche. */
+  onAdded: (itemIds: string[]) => void
 }
 
 /** Page du panier sur le site : c'est là que Lucile valide et paie. */
@@ -72,7 +74,8 @@ type Step =
   | { kind: 'preparing'; done: number }
   | { kind: 'review'; slot: MmSlot; lines: PreparedLine[]; pickFailed: boolean }
   | { kind: 'sending'; slot: MmSlot }
-  | { kind: 'done'; slot: MmSlot; summary: Summary; result: FillResult }
+  | { kind: 'resume'; slot: MmSlot; lines: PreparedLine[] }
+  | { kind: 'done'; slot: MmSlot; lines: PreparedLine[]; summary: Summary; result: FillResult }
 
 const REASONS: Record<NotAddedReason, string> = {
   not_found: 'introuvable',
@@ -83,7 +86,7 @@ const REASONS: Record<NotAddedReason, string> = {
 }
 
 /** Préremplit le panier Mon Marché : connexion, créneau, revue des produits à décider, envoi, récap. */
-export function MonMarcheDialog({ open, onOpenChange, items }: Props) {
+export function MonMarcheDialog({ open, onOpenChange, items, onAdded }: Props) {
   const api = useApi()
   const [credentials, setCredentials] = useState<MmCredentials>({
     email: '',
@@ -149,14 +152,19 @@ export function MonMarcheDialog({ open, onOpenChange, items }: Props) {
     const cart = planCart(lines)
     try {
       const result = await api.monmarche.fill(credentials, slot.id, fillLines(cart))
+      const summary = summarize(lines, cart, result)
+      const added = summary.added.flatMap((c) => c.itemIds)
+      if (added.length > 0) onAdded(added)
       saveHabit(slot)
       await api.monmarche.memorize(memoryRows(lines)).catch(() => setError('Les choix de produits n’ont pas pu être mémorisés.'))
-      setStep({
-        kind: 'done',
-        slot,
-        summary: summarize(lines, cart, result),
-        result,
-      })
+      if (result.interrupted === 'session') {
+        // Ce qui est passé reste au panier ; le renvoi fusionne avec le panier, donc rien n'est doublé.
+        setCredentials((c) => ({ ...c, password: '' }))
+        setError('Session Mon Marché expirée : retape ton mot de passe pour finir l’envoi.')
+        setStep({ kind: 'resume', slot, lines })
+        return
+      }
+      setStep({ kind: 'done', slot, lines, summary, result })
     } catch (e) {
       setError(errorMessage(e))
       const code = e instanceof AppError ? e.code : undefined
@@ -248,7 +256,40 @@ export function MonMarcheDialog({ open, onOpenChange, items }: Props) {
           </p>
         )}
 
-        {step.kind === 'done' && <DoneStep slot={step.slot} summary={step.summary} result={step.result} onClose={() => close(false)} />}
+        {step.kind === 'resume' && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void send(step.slot, step.lines)
+            }}
+            className="space-y-3"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="mm-password-resume">Mot de passe Mon Marché</Label>
+              <Input
+                id="mm-password-resume"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={credentials.password}
+                onChange={(e) => setCredentials((c) => ({ ...c, password: e.target.value }))}
+              />
+            </div>
+            <DialogFooter>
+              <Button type="submit">Reprendre l’envoi</Button>
+            </DialogFooter>
+          </form>
+        )}
+
+        {step.kind === 'done' && (
+          <DoneStep
+            slot={step.slot}
+            summary={step.summary}
+            result={step.result}
+            onRetry={step.result.interrupted ? () => void send(step.slot, step.lines) : undefined}
+            onClose={() => close(false)}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )
@@ -637,7 +678,16 @@ function CartLineText({ line }: { line: CartLine }) {
   )
 }
 
-function DoneStep({ slot, summary, result, onClose }: { slot: MmSlot; summary: Summary; result: FillResult; onClose: () => void }) {
+interface DoneProps {
+  slot: MmSlot
+  summary: Summary
+  result: FillResult
+  /** Envoi coupé en route (hors session expirée) : relancer fusionne avec le panier. */
+  onRetry?: () => void
+  onClose: () => void
+}
+
+function DoneStep({ slot, summary, result, onRetry, onClose }: DoneProps) {
   return (
     <div className="space-y-4 text-sm">
       <p role="status" className="font-medium">
@@ -698,6 +748,11 @@ function DoneStep({ slot, summary, result, onClose }: { slot: MmSlot; summary: S
         <Button variant="outline" onClick={onClose}>
           Fermer
         </Button>
+        {onRetry && (
+          <Button variant="outline" onClick={onRetry}>
+            Relancer l’envoi
+          </Button>
+        )}
         <a href={MON_MARCHE_CART_URL} target="_blank" rel="noreferrer" className={buttonVariants()}>
           Ouvrir mon panier sur Mon Marché <ExternalLink className="size-4" aria-hidden />
         </a>

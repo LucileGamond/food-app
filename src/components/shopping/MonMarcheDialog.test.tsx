@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { useEffect, useState, type ComponentProps } from 'react'
 import { AppError } from '@/api'
 import type { MmProduct } from '@/lib/monmarcheMatch'
 import { slotHabit, type MmSlot } from '@/lib/monmarcheSend'
@@ -53,13 +54,25 @@ function withCatalog(api: FakeApi, catalog: Record<string, MmProduct[]>) {
   api.monmarche.products.mockImplementation(async (slugs: string[]) => slugs.map((s) => bySlug.get(s) ?? null))
 }
 
+let setLiveItems: (items: ShoppingItem[]) => void = () => {}
+
+/** La page passe la liste à jour à chaque rendu : ici, `setLiveItems` la change pendant que le dialogue est ouvert. */
+function Live(props: ComponentProps<typeof MonMarcheDialog>) {
+  const [items, setItems] = useState(props.items)
+  useEffect(() => {
+    setLiveItems = setItems
+  }, [])
+  return <MonMarcheDialog {...props} items={items} />
+}
+
 function setup(items: ShoppingItem[] = [FARINE, LAIT, LICORNE], api = fakeApi()) {
   api.monmarche.slots.mockResolvedValue([SUNDAY, MONDAY])
   withCatalog(api, { Farine: [sachet], Lait: [brique, bouteille] })
   const onOpenChange = vi.fn()
+  const onAdded = vi.fn()
   const user = setupUser()
-  renderWithApp(<MonMarcheDialog open onOpenChange={onOpenChange} items={items} />, { api })
-  return { api, user, onOpenChange, dialog: () => screen.getByRole('dialog', { name: 'Remplir mon panier Mon Marché' }) }
+  renderWithApp(<Live open onOpenChange={onOpenChange} items={items} onAdded={onAdded} />, { api })
+  return { api, user, onOpenChange, onAdded, dialog: () => screen.getByRole('dialog', { name: 'Remplir mon panier Mon Marché' }) }
 }
 
 async function signIn(user: ReturnType<typeof setupUser>, password = 'secret') {
@@ -116,7 +129,7 @@ describe('MonMarcheDialog', () => {
   })
 
   it('ne montre à la revue que les lignes à décider, puis envoie et résume', async () => {
-    const { api, user } = setup([FARINE, LAIT, LICORNE, item({ id: 'pates', name: 'Pâtes', quantity: 500, unit: 'g' })])
+    const { api, user, onAdded } = setup([FARINE, LAIT, LICORNE, item({ id: 'pates', name: 'Pâtes', quantity: 500, unit: 'g' })])
     const pates = product('pates-mm', { name: 'Penne 500 g', itemDefinition: { type: 'pieceWeight', weight: { value: 0.5, unit: 'kg' } } })
     api.monmarche.memorized.mockResolvedValue([
       { product_key: 'pate', mm_product_id: 'pates-mm', mm_slug: 'pates-mm-slug', mm_label: 'Penne 500 g' },
@@ -150,6 +163,9 @@ describe('MonMarcheDialog', () => {
 
     await user.click(screen.getByRole('button', { name: 'Envoyer 3 articles' }))
     expect(await screen.findByText('2 produits ajoutés au panier.')).toBeInTheDocument()
+    // Seuls les articles vraiment ajoutés sont cochés : ni le lait indisponible, ni la licorne introuvable.
+    expect(onAdded).toHaveBeenCalledWith(['farine', 'pates'])
+    expect(screen.queryByRole('button', { name: 'Relancer l’envoi' })).not.toBeInTheDocument()
     expect(api.monmarche.fill).toHaveBeenCalledWith({ email: 'lucile@example.test', password: 'secret' }, 'dim', [
       { id: 'sachet-farine', quantity: 1 },
       { id: 'bouteille', quantity: 1 },
@@ -351,6 +367,73 @@ describe('MonMarcheDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Envoyer 1 article' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Les choix de produits n’ont pas pu être mémorisés.')
     expect(screen.getByText(/0 produit ajouté au panier/)).toBeInTheDocument()
+  })
+
+  it('session expirée en cours d’envoi : coche ce qui est passé, redemande le mot de passe, puis reprend', async () => {
+    const { api, user, onAdded } = setup([FARINE, LAIT])
+    api.monmarche.fill
+      .mockResolvedValueOnce({
+        results: [
+          { id: 'sachet-farine', status: 'added' },
+          { id: 'brique', status: 'not_sent' },
+        ],
+        interrupted: 'session',
+        cart: null,
+      })
+      .mockResolvedValueOnce({
+        results: [
+          { id: 'sachet-farine', status: 'added' },
+          { id: 'brique', status: 'added' },
+        ],
+        interrupted: null,
+        cart: null,
+      })
+    await toReview(user)
+    await user.click(screen.getByRole('button', { name: 'Envoyer 2 articles' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Session Mon Marché expirée : retape ton mot de passe pour finir l’envoi.')
+    expect(onAdded).toHaveBeenCalledWith(['farine'])
+    const password = screen.getByLabelText('Mot de passe Mon Marché')
+    expect(password).toHaveValue('')
+    await user.type(password, 'nouveau')
+    await user.click(screen.getByRole('button', { name: 'Reprendre l’envoi' }))
+    expect(await screen.findByText('2 produits ajoutés au panier.')).toBeInTheDocument()
+    // Le renvoi reprend toutes les lignes : le serveur fusionne avec le panier, rien n'est doublé.
+    expect(api.monmarche.fill).toHaveBeenLastCalledWith({ email: 'lucile@example.test', password: 'nouveau' }, 'dim', [
+      { id: 'sachet-farine', quantity: 1 },
+      { id: 'brique', quantity: 1 },
+    ])
+    expect(onAdded).toHaveBeenLastCalledWith(['farine', 'lait'])
+  })
+
+  it('envoi coupé par Mon Marché : ce qui est passé est coché, « Relancer l’envoi » renvoie tout', async () => {
+    const { api, user, onAdded } = setup([FARINE, LAIT])
+    api.monmarche.fill.mockResolvedValue({
+      results: [
+        { id: 'sachet-farine', status: 'not_sent' },
+        { id: 'brique', status: 'not_sent' },
+      ],
+      interrupted: 'upstream',
+      cart: null,
+    })
+    await toReview(user)
+    await user.click(screen.getByRole('button', { name: 'Envoyer 2 articles' }))
+    expect(await screen.findByText('0 produit ajouté au panier.')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Non ajoutés' })).toHaveTextContent('Farine : pas envoyé (envoi interrompu)')
+    expect(onAdded).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Relancer l’envoi' }))
+    await waitFor(() => expect(api.monmarche.fill).toHaveBeenCalledTimes(2))
+    expect(api.monmarche.fill.mock.calls[1]).toEqual(api.monmarche.fill.mock.calls[0])
+  })
+
+  it('part de la liste figée à l’ouverture : un article ajouté pendant l’envoi ne part pas', async () => {
+    const { api, user } = setup([FARINE])
+    api.monmarche.fill.mockResolvedValue({ results: [{ id: 'sachet-farine', status: 'added' }], interrupted: null, cart: null })
+    await toReview(user)
+    act(() => setLiveItems([FARINE, LAIT]))
+    expect(screen.getByText(/1 article non coché\./)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Envoyer 1 article' }))
+    await screen.findByText('1 produit ajouté au panier.')
+    expect(api.monmarche.fill).toHaveBeenCalledWith(expect.anything(), 'dim', [{ id: 'sachet-farine', quantity: 1 }])
   })
 
   it('revient à la connexion si la recherche échoue', async () => {

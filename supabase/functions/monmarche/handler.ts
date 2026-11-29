@@ -8,6 +8,7 @@
 //   cart     { email, password }                         → { cart }
 //   fill     { email, password, slotId, lines: [{ id, quantity }] }
 //            → { results: [{ id, status }], interrupted: code | null, cart | null }
+//            fusion : un produit déjà au panier en quantité suffisante n'est pas renvoyé (voir mergeWithCart)
 //   pick     { item, candidates: [{ id, name, packaging? }] } → { id: string | null } (départage par le modèle, voir pick.ts)
 //            402 { error, code: 'budget' } si le budget IA du mois est atteint : le modèle n'est pas appelé.
 //
@@ -19,7 +20,15 @@ import { CORS_HEADERS, HttpError, json, MISCONFIGURED } from '../_shared/anthrop
 import type { SignedInCheck } from '../_shared/auth.ts'
 import type { BudgetCheck } from '../_shared/budget.ts'
 import { trackUsage, type RecordUsage } from '../_shared/usage.ts'
-import { createMonMarcheClient, MonMarcheError, type KeyHolder, type MonMarcheClient, type MonMarcheErrorCode } from './client.ts'
+import {
+  createMonMarcheClient,
+  MonMarcheError,
+  type AddResult,
+  type Cart,
+  type KeyHolder,
+  type MonMarcheClient,
+  type MonMarcheErrorCode,
+} from './client.ts'
 import { parsePickInput, pickCandidate, type PickInput } from './pick.ts'
 
 export const MAX_LINES = 150
@@ -40,6 +49,11 @@ export interface Deps {
   checkBudget?: BudgetCheck
 }
 
+interface FillInputLine {
+  id: string
+  quantity: number
+}
+
 interface Credentials {
   email: string
   password: string
@@ -49,7 +63,7 @@ type Input =
   | { action: 'search'; query: string }
   | { action: 'products'; slugs: string[] }
   | ({ action: 'slots' | 'usual' | 'cart' } & Credentials)
-  | ({ action: 'fill'; slotId: string; lines: { id: string; quantity: number }[] } & Credentials)
+  | ({ action: 'fill'; slotId: string; lines: FillInputLine[] } & Credentials)
   | ({ action: 'pick' } & PickInput)
 
 const STATUS: Record<MonMarcheErrorCode, number> = {
@@ -147,11 +161,28 @@ async function run(input: Exclude<Input, { action: 'pick' }>, client: MonMarcheC
     case 'fill': {
       await client.signin(input.email, input.password)
       await client.setDeliverySlot(input.slotId)
-      const { results, interrupted } = await client.addEach(input.lines)
+      const { send, kept } = mergeWithCart(input.lines, await client.viewCart())
+      const { results, interrupted } = await client.addEach(send)
       const cart = interrupted ? null : await client.viewCart()
-      return { results, interrupted, cart }
+      return { results: [...kept, ...results], interrupted, cart }
     }
   }
+}
+
+/**
+ * Fusion avec le panier : `addToCart` remplace la quantité au lieu de l'additionner. Un produit déjà au panier
+ * en quantité suffisante n'est pas renvoyé (rien ne baisse, rien n'est retiré) et compte comme ajouté ; les autres
+ * partent avec la quantité demandée. Relancer un envoi interrompu ne double donc rien.
+ */
+export function mergeWithCart(lines: FillInputLine[], cart: Cart): { send: FillInputLine[]; kept: AddResult[] } {
+  const inCart = new Map(cart.products.map((p) => [p.id, p.quantity ?? 0]))
+  const send: FillInputLine[] = []
+  const kept: AddResult[] = []
+  for (const line of lines) {
+    if ((inCart.get(line.id) ?? 0) >= line.quantity) kept.push({ id: line.id, status: 'added' })
+    else send.push(line)
+  }
+  return { send, kept }
 }
 
 export function parseInput(body: unknown): Input {

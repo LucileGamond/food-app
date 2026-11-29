@@ -208,6 +208,7 @@ export function ShoppingListPage() {
         open={dialog.kind === 'monmarche'}
         onOpenChange={(open) => !open && close()}
         items={list.items.filter((item) => !item.checked)}
+        onAdded={(ids) => list.items.filter((item) => ids.includes(item.id) && !item.checked).forEach(toggle)}
       />
 
       <ListNameDialog

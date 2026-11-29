@@ -1,4 +1,4 @@
-import { createHandler, MAX_LINES, MAX_SLUGS, parseInput, type Deps } from './handler.ts'
+import { createHandler, MAX_LINES, MAX_SLUGS, mergeWithCart, parseInput, type Deps } from './handler.ts'
 import { MonMarcheError, type MonMarcheClient } from './client.ts'
 
 const PASSWORD = 'mot-de-passe-secret'
@@ -155,6 +155,40 @@ describe('createHandler', () => {
     expect(JSON.stringify(body)).not.toContain(PASSWORD)
   })
 
+  it('fill : fusion avec le panier, un produit déjà là en quantité suffisante n’est pas renvoyé', async () => {
+    const cart = (products: { id: string; quantity: number | null }[]) => ({ products, net: null, shipping: null, minOrderAmountReached: null, slot: null })
+    const viewCart = vi
+      .fn()
+      .mockResolvedValueOnce(cart([
+        { id: 'p1', quantity: 3 },
+        { id: 'p2', quantity: 1 },
+        { id: 'autre', quantity: 4 },
+      ]))
+      .mockResolvedValueOnce(cart([]))
+    const { handler, client } = setup(fakeClient({ viewCart }))
+    const lines = [
+      { id: 'p1', quantity: 2 },
+      { id: 'p2', quantity: 2 },
+      { id: 'p3', quantity: 1 },
+    ]
+    const { body } = await call(handler, { action: 'fill', ...CREDS, slotId: 's1', lines })
+    expect(client.addEach).toHaveBeenCalledWith([
+      { id: 'p2', quantity: 2 },
+      { id: 'p3', quantity: 1 },
+    ])
+    expect(body.results).toEqual([
+      { id: 'p1', status: 'added' },
+      { id: 'p2', status: 'added' },
+      { id: 'p3', status: 'added' },
+    ])
+  })
+
+  it('fill : session expirée en lisant le panier → 422, rien n’est ajouté', async () => {
+    const { handler, client } = setup(fakeClient({ viewCart: vi.fn().mockRejectedValue(new MonMarcheError('session', 401)) }))
+    expect((await call(handler, { action: 'fill', ...CREDS, slotId: 's1', lines: [{ id: 'p1', quantity: 1 }] })).status).toBe(422)
+    expect(client.addEach).not.toHaveBeenCalled()
+  })
+
   it('fill interrompu : résultats partiels, sans relire le panier', async () => {
     const addEach = vi.fn(async () => ({ results: [{ id: 'p1', status: 'not_sent' }], interrupted: 'session' }))
     const { handler, client } = setup(fakeClient({ addEach }))
@@ -162,7 +196,7 @@ describe('createHandler', () => {
       status: 200,
       body: { results: [{ id: 'p1', status: 'not_sent' }], interrupted: 'session', cart: null },
     })
-    expect(client.viewCart).not.toHaveBeenCalled()
+    expect(client.viewCart).toHaveBeenCalledTimes(1)
   })
 
   it('fill : créneau pris → 409, rien n’est ajouté', async () => {
@@ -212,5 +246,19 @@ describe('createHandler', () => {
     const handler = createHandler({ fetch: doFetch as never, isSignedIn: async () => 'u', constructorKey: { current: 'key_Configuree12345' } })
     expect(await call(handler, { action: 'search', query: 'lait' })).toEqual({ status: 200, body: { products: [{ slug: 'lait', name: 'Lait', bio: false, labelRouge: false, antiGaspi: false, producer: null, image: null }] } })
     expect(new URL(String((doFetch.mock.calls[0] as unknown[])[0])).searchParams.get('key')).toBe('key_Configuree12345')
+  })
+})
+
+describe('mergeWithCart', () => {
+  const cart = (products: { id: string; quantity: number | null }[]) => ({ products: products.map((p) => ({ ...p, name: '', net: null })), net: null, shipping: null, minOrderAmountReached: null, slot: null })
+
+  it.each([
+    ['absent du panier : envoyé', [], { send: [{ id: 'p', quantity: 2 }], kept: [] }],
+    ['moins que le besoin : monte au besoin', [{ id: 'p', quantity: 1 }], { send: [{ id: 'p', quantity: 2 }], kept: [] }],
+    ['autant que le besoin : gardé tel quel', [{ id: 'p', quantity: 2 }], { send: [], kept: [{ id: 'p', status: 'added' }] }],
+    ['plus que le besoin : jamais baissé', [{ id: 'p', quantity: 5 }], { send: [], kept: [{ id: 'p', status: 'added' }] }],
+    ['quantité au panier inconnue : envoyé', [{ id: 'p', quantity: null }], { send: [{ id: 'p', quantity: 2 }], kept: [] }],
+  ])('%s', (_, products, expected) => {
+    expect(mergeWithCart([{ id: 'p', quantity: 2 }], cart(products))).toEqual(expected)
   })
 })
