@@ -21,6 +21,8 @@ import type { NutritionEstimate } from '@/lib/nutritionEstimate'
 import type { InboxItem } from '@/lib/inbox'
 import type { ShoppingItem, ShoppingItemInput, ShoppingList } from '@/lib/shopping'
 import type { TidyLine } from '@/lib/shoppingFromPlan'
+import type { FillResult, MemorizedProduct, MmSearchHit, MmSlot } from '@/lib/monmarcheSend'
+import type { MmProduct } from '@/lib/monmarcheMatch'
 import type { WeightEntry } from '@/lib/weights'
 import type { WaterIntake } from '@/lib/hydration'
 import type { ActivityEvent } from '@/lib/activity'
@@ -140,6 +142,16 @@ export function fakeApi(): FakeApi {
       planItem: vi.fn(async () => 'planned-meal'),
       fetchTitle: vi.fn(async () => null as string | null),
       subscribe: vi.fn(() => () => undefined),
+    },
+    monmarche: {
+      search: vi.fn(async () => [] as MmSearchHit[]),
+      products: vi.fn(async (slugs: string[]) => slugs.map(() => null) as (MmProduct | null)[]),
+      slots: vi.fn(async () => [] as MmSlot[]),
+      usual: vi.fn(async () => [] as MmProduct[]),
+      fill: vi.fn(async (): Promise<FillResult> => ({ results: [], interrupted: null, cart: null })),
+      pick: vi.fn(async () => null as string | null),
+      memorized: vi.fn(async () => [] as MemorizedProduct[]),
+      memorize: vi.fn(async () => undefined),
     },
     shopping: {
       listLists: vi.fn(async () => [] as ShoppingList[]),

@@ -290,4 +290,19 @@ describe('ShoppingListPage', () => {
       vi.useRealTimers()
     }
   })
+
+  it('ouvre Mon Marché avec les seuls articles non cochés ; bouton désactivé quand tout est coché', async () => {
+    const user = setupUser()
+    renderList()
+    await user.click(await screen.findByRole('button', { name: 'Remplir mon panier Mon Marché' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remplir mon panier Mon Marché' })
+    expect(dialog).toHaveTextContent('3 articles non cochés')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('désactive Mon Marché sans article à envoyer', async () => {
+    renderList([item({ id: 'pain', name: 'Pain', checked: true })])
+    expect(await screen.findByRole('button', { name: 'Remplir mon panier Mon Marché' })).toBeDisabled()
+  })
 })

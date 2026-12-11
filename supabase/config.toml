@@ -435,6 +435,9 @@ verify_jwt = true
 [functions.llm-cost]
 verify_jwt = true
 
+[functions.monmarche]
+verify_jwt = true
+
 [functions.notify-shopping]
 # Appelée par pg_cron : pas de jeton utilisateur, la fonction vérifie elle-même un secret partagé.
 verify_jwt = false
