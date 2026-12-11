@@ -442,3 +442,7 @@ verify_jwt = false
 [functions.sync-calendars]
 # Appelée par pg_cron (secret partagé) et par l'application (jeton vérifié par la fonction elle-même).
 verify_jwt = false
+
+[functions.external-life]
+# Appelée par un assistant externe, sans compte : la fonction vérifie elle-même un secret partagé (x-external-key).
+verify_jwt = false
