@@ -547,6 +547,26 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"monmarche_products": {
+                  Row: {
+                    "mm_label": string,"mm_product_id": string,"mm_slug": string,"product_key": string,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "mm_label": string,"mm_product_id": string,"mm_slug": string,"product_key": string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "mm_label"?: string,"mm_product_id"?: string,"mm_slug"?: string,"product_key"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "monmarche_products_updated_by_fkey"
+      columns: ["updated_by"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"notification_actions": {
                   Row: {
                     "created_at": string,"expires_at": string,"kind": string,"payload": NonNullable<Json>,"profile_id": string,"token": string,"used_at": string | null

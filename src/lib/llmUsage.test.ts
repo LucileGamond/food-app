@@ -92,6 +92,7 @@ describe('libellés et formats', () => {
     expect(featureLabel('knit-pattern')).toBe('Tricot')
     expect(featureLabel('knit-pattern', 'pattern')).toBe('Lecture du patron')
     expect(featureLabel('import-recipe', 'photos')).toBe('Photos')
+    expect(featureLabel('monmarche', 'pick')).toBe('Choix du produit')
     expect(featureLabel('nouvelle-fonction')).toBe('nouvelle-fonction')
     expect(featureLabel('nouvelle-fonction', 'x')).toBe('x')
     expect(featureLabel('suggest-meals', null)).toBe('Appel')

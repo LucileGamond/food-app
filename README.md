@@ -164,6 +164,16 @@ Les tests d'intégration et E2E vident les données de la Supabase **locale** av
      ```
    La tâche `pg_cron` appelle la fonction toutes les 3 minutes, seulement s'il y a des modifications en attente.
 
+8. **Accès d'un assistant externe** (facultatif) : la fonction `external-life` lui laisse lire le résumé du jour, les
+   recettes, les courses et le plan alimentaire, et noter un repas du journal, un article, un verre d'eau, une pesée ou
+   les consommations du plan, pour une seule personne (routes en tête de `supabase/functions/external-life/handler.ts`). Sans ces secrets, elle refuse tout :
+   ```bash
+   npx supabase secrets set EXTERNAL_KEY=<longue clé aléatoire> EXTERNAL_PROFILE_ID=<id du profil> --project-ref <SUPABASE_PROJECT_REF>
+   ```
+   L'assistant envoie la clé dans l'en-tête `x-external-key` à
+   `https://<SUPABASE_PROJECT_REF>.supabase.co/functions/v1/external-life/…`. Lecture seule par défaut ; ajouter
+   `EXTERNAL_WRITE=true` pour autoriser les écritures (7 derniers jours seulement ; seule une consommation du plan notée en trop peut être retirée).
+
 Ensuite, chaque push sur `main` lance tous les tests, puis — s'ils passent — applique les migrations et déploie.
 Le workflow `keep-alive` interroge Supabase tous les 3 jours pour éviter la mise en pause du projet gratuit.
 

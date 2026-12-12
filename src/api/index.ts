@@ -7,6 +7,7 @@ import { createInboxApi } from './inbox'
 import { createLlmUsageApi } from './llmUsage'
 import { createMealLogApi } from './mealLog'
 import { createMealsApi } from './meals'
+import { createMonMarcheApi } from './monmarche'
 import { createPhotosApi } from './photos'
 import { createPushApi } from './push'
 import { createRecipesApi } from './recipes'
@@ -28,6 +29,7 @@ export function createApi(db: AppSupabaseClient) {
     mealLog: createMealLogApi(db),
     inbox: createInboxApi(db),
     shopping: createShoppingApi(db),
+    monmarche: createMonMarcheApi(db),
     push: createPushApi(db),
     ideas: createIdeasApi(db),
     settings: createSettingsApi(db),
