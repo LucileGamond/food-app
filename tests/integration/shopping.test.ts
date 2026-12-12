@@ -208,6 +208,10 @@ describe('push api', () => {
     expect((await eric.api.push.listRecentSends()).map((s) => s.kind)).toEqual(['agenda'])
     // En local, le Vault n'a ni l'adresse ni le secret de la fonction : rien n'est envoyé.
     expect(await lucile.api.push.sendTest()).toBe(false)
+    // Sans connexion : ni journal, ni notification de test.
+    const anonymous = createPushApi(anonClient())
+    await expect(anonymous.listRecentSends()).rejects.toBeInstanceOf(AppError)
+    await expect(anonymous.sendTest()).rejects.toBeInstanceOf(AppError)
     await admin().from('push_log').delete().gte('id', 0)
   })
 
