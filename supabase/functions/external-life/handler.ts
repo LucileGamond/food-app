@@ -11,10 +11,15 @@
 //   POST /shopping             { name, quantity?, unit?, list_id? }
 //   POST /water                { volume_ml, drunk_at? }
 //   POST /weight               { date, weight_kg }
+//   GET  /plan?date=&meal=     aliments du plan alimentaire sur la période du jour : quota (allowed), consommé sur la
+//                              période (used) et ce jour-là (on_date)
+//   POST /plan                 { date, meal, name, count } : l'aliment a été consommé `count` fois ce jour-là (0 : aucune).
+//                              item_id peut remplacer meal + name ; plusieurs aliments d'un coup : { date, items: [{ meal, name, count }] }
 //
 // Renvoyer deux fois la même écriture ne crée pas de doublon : le journal et la pesée remplacent la valeur du jour, un
-// article déjà dans la liste (non coché, même nom) et un verre déjà noté (même volume, même drunk_at) sont renvoyés tels quels.
-// Les écritures datées (repas, verre, pesée) ne touchent que les 7 derniers jours : sinon 400 date_out_of_range.
+// article déjà dans la liste (non coché, même nom) et un verre déjà noté (même volume, même drunk_at) sont renvoyés tels quels,
+// et POST /plan fixe le nombre de consommations du jour (il en ajoute ou en retire pour y arriver).
+// Les écritures datées (repas, verre, pesée, consommation) ne touchent que les 7 derniers jours : sinon 400 date_out_of_range.
 
 import { occurrencesOn, type OccurrenceTime } from '../_shared/agenda/occurrence.ts'
 import { inScope, isAgendaScope } from '../_shared/agenda/scope.ts'
@@ -33,6 +38,9 @@ const SLOTS = { breakfast: 'BREAKFAST', lunch: 'LUNCH', dinner: 'DINNER' } as co
 type MealType = keyof typeof SLOTS
 const MEAL_TYPES = Object.keys(SLOTS) as MealType[]
 const KINDS = ['vegetarian', 'meat', 'skipped']
+const PLAN_MEALS = ['breakfast', 'lunch', 'snack', 'aperitif', 'dinner', 'pool', 'sport']
+export const MAX_DAY_COUNT = 20
+export const MAX_PLAN_ENTRIES = 30
 
 export interface Deps {
   /** Secret attendu dans x-external-key : sans lui, tout est refusé. */
@@ -50,10 +58,13 @@ export interface Deps {
 
 class ApiError extends Error {
   readonly status: number
+  /** Ce qui a posé problème, quand le code seul ne suffit pas à corriger la requête. */
+  readonly detail: Record<string, unknown>
 
-  constructor(status: number, code: string) {
+  constructor(status: number, code: string, detail: Record<string, unknown> = {}) {
     super(code)
     this.status = status
+    this.detail = detail
   }
 }
 
@@ -79,6 +90,16 @@ function searchTerm(value: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 40)
+}
+
+/** Nom d'aliment comparable : sans majuscules, accents ni espaces en trop. */
+function foodKey(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 function page(url: URL): { limit: number; offset: number } {
@@ -116,7 +137,7 @@ export function createHandler(deps: Deps) {
   }
 
   /** Écrit une ligne et la renvoie ; une valeur refusée par la base (contrainte) est une requête invalide. */
-  async function write<T>(table: string, row: Body, select: string, onConflict?: string): Promise<T> {
+  async function write<T>(table: string, row: Body | Body[], select: string, onConflict?: string): Promise<T> {
     const response = await db(table, onConflict ? { select, on_conflict: onConflict } : { select }, {
       method: 'POST',
       headers: { prefer: `return=representation${onConflict ? ',resolution=merge-duplicates' : ''}` },
@@ -286,6 +307,100 @@ export function createHandler(deps: Deps) {
     return { ok: true, id: saved.id }
   }
 
+  async function getPlan({ url }: Context) {
+    const range = page(url)
+    const date = civilDate(url.searchParams.get('date'), toCivilDate(now()))
+    const meal = url.searchParams.get('meal')
+    if (meal != null && !PLAN_MEALS.includes(meal)) throw new ApiError(400, 'invalid_meal')
+    const [period] = await read<{ id: string; start_date: string; end_date: string }>('food_periods', {
+      select: 'id,start_date,end_date',
+      profile_id: `eq.${profile}`,
+      start_date: `lte.${date}`,
+      end_date: `gte.${date}`,
+      limit: '1',
+    })
+    if (!period) throw new ApiError(404, 'not_found')
+    type Item = { id: string; meal: string; category: string; name: string; quantity: number | null; unit: string | null; allowed_occurrences: number; consumptions: { consumed_on: string }[] }
+    const rows = await read<Item>('food_period_items', {
+      select: 'id,meal,category,name,quantity,unit,allowed_occurrences,consumptions:food_consumptions(consumed_on)',
+      period_id: `eq.${period.id}`,
+      ...(meal ? { meal: `eq.${meal.toUpperCase()}` } : {}),
+      order: 'position.asc,name.asc,id.asc',
+      limit: String(range.limit + 1),
+      offset: String(range.offset),
+    })
+    return {
+      date,
+      period: { start: period.start_date, end: period.end_date },
+      ...paged(
+        rows.map((item) =>
+          compact({
+            id: item.id,
+            meal: item.meal.toLowerCase(),
+            category: item.category,
+            name: item.name,
+            quantity: item.quantity,
+            unit: item.unit,
+            allowed: item.allowed_occurrences,
+            used: item.consumptions.length,
+            on_date: item.consumptions.filter((consumption) => consumption.consumed_on === date).length,
+          }),
+        ),
+        range,
+      ),
+    }
+  }
+
+  async function postPlan({ body }: Context) {
+    const date = recentDate(body.date)
+    const entries: unknown[] = Array.isArray(body.items) ? body.items : [body]
+    if (entries.length === 0 || entries.length > MAX_PLAN_ENTRIES) throw new ApiError(400, 'invalid_body')
+    const wanted = entries.map((entry) => {
+      const { item_id: id, meal, name, count } = (entry ?? {}) as Body
+      const byId = typeof id === 'string' && UUID.test(id)
+      const byName = id == null && typeof meal === 'string' && PLAN_MEALS.includes(meal) && typeof name === 'string' && foodKey(name) !== ''
+      if ((!byId && !byName) || typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > MAX_DAY_COUNT) throw new ApiError(400, 'invalid_body')
+      return byId ? { id, count } : { meal: (meal as string).toUpperCase(), name: name as string, count }
+    })
+
+    const [period] = await read<{ id: string }>('food_periods', { select: 'id', profile_id: `eq.${profile}`, start_date: `lte.${date}`, end_date: `gte.${date}`, limit: '1' })
+    if (!period) throw new ApiError(404, 'not_found')
+    type Item = { id: string; meal: string; name: string; allowed_occurrences: number; consumptions: { id: string; consumed_on: string; created_at: string }[] }
+    const items = await read<Item>('food_period_items', {
+      select: 'id,meal,name,allowed_occurrences,consumptions:food_consumptions(id,consumed_on,created_at)',
+      period_id: `eq.${period.id}`,
+      limit: '1000',
+    })
+
+    // Tout est vérifié avant la première écriture : un aliment introuvable n'en laisse passer aucun.
+    const changes = wanted.map((entry) => {
+      const item =
+        'id' in entry
+          ? items.find((candidate) => candidate.id === entry.id)
+          : (items.find((candidate) => candidate.meal === entry.meal && candidate.name === entry.name) ??
+            items.find((candidate) => candidate.meal === entry.meal && foodKey(candidate.name) === foodKey(entry.name)))
+      if (!item) throw new ApiError(404, 'not_found', 'id' in entry ? { item_id: entry.id } : { meal: entry.meal.toLowerCase(), name: entry.name })
+      return { item, count: entry.count }
+    })
+    if (new Set(changes.map((change) => change.item.id)).size < changes.length) throw new ApiError(400, 'invalid_body')
+
+    const added: Body[] = []
+    const removed: string[] = []
+    const result = changes.map(({ item, count }) => {
+      const onDate = item.consumptions.filter((consumption) => consumption.consumed_on === date).sort((a, b) => b.created_at.localeCompare(a.created_at))
+      for (let missing = count - onDate.length; missing > 0; missing--) added.push({ item_id: item.id, consumed_on: date, created_by: profile })
+      // Les plus récentes d'abord : ce sont celles qu'on vient de noter en trop.
+      if (count < onDate.length) removed.push(...onDate.slice(0, onDate.length - count).map((consumption) => consumption.id))
+      return { name: item.name, used: item.consumptions.length - onDate.length + count, allowed: item.allowed_occurrences }
+    })
+    if (added.length > 0) await write('food_consumptions', added, 'id')
+    if (removed.length > 0) {
+      const response = await db('food_consumptions', { id: `in.(${removed.join(',')})` }, { method: 'DELETE' })
+      if (!response.ok) throw new Error(`suppression food_consumptions : ${response.status}`)
+    }
+    return { ok: true, items: result }
+  }
+
   const routes: Record<string, (context: Context) => Promise<unknown>> = {
     'GET summary': summary,
     'GET meals': getMeals,
@@ -295,6 +410,8 @@ export function createHandler(deps: Deps) {
     'POST shopping': postShopping,
     'POST water': postWater,
     'POST weight': postWeight,
+    'GET plan': getPlan,
+    'POST plan': postPlan,
   }
 
   return async (request: Request): Promise<Response> => {
@@ -315,7 +432,7 @@ export function createHandler(deps: Deps) {
       }
       return json(await route({ url, sub, body }))
     } catch (error) {
-      if (error instanceof ApiError) return json({ error: error.message }, error.status)
+      if (error instanceof ApiError) return json({ error: error.message, ...error.detail }, error.status)
       deps.log?.('external-life en erreur', { error: String(error) })
       return json({ error: 'server_error' }, 500)
     }

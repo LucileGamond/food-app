@@ -197,4 +197,58 @@ describe('external-life contre la base locale', () => {
     expect(weights.data).toEqual([{ profile_id: LUCILE.id, measured_on: '2026-12-11', weight_kg: 61.2 }])
     expect(await call('POST', '/weight', { date: '2026-12-11', weight_kg: 900 })).toEqual({ status: 400, body: { error: 'invalid_body' } })
   })
+
+  it('lit le plan alimentaire de la période et fixe les consommations du jour', async () => {
+    expect((await call('GET', '/plan')).status).toBe(404)
+    await insert('food_plan_items', [
+      { profile_id: LUCILE.id, meal: 'BREAKFAST', category: 'Féculents', name: 'Pain', quantity: 40, unit: 'g', allowed_occurrences: 2, position: 0 },
+      { profile_id: LUCILE.id, meal: 'SNACK', category: 'Plaisir', name: 'Chocolat', allowed_occurrences: 1, position: 1 },
+      { profile_id: ERIC.id, meal: 'SNACK', category: 'Plaisir', name: 'Biscuit', allowed_occurrences: 1, position: 0 },
+    ])
+    const period = async (profileId: string, start: string, end: string) => {
+      const { data, error } = await admin.rpc('create_food_period', { p_profile_id: profileId, p_start: start, p_end: end })
+      if (error) throw error
+      return data
+    }
+    const current = await period(LUCILE.id, '2026-12-07', '2026-12-13')
+    await period(LUCILE.id, '2026-11-30', '2026-12-06')
+    const theirs = await period(ERIC.id, '2026-12-07', '2026-12-13')
+    const itemsOf = async (periodId: string) => (await admin.from('food_period_items').select('id,name').eq('period_id', periodId).order('position')).data!
+    const [bread, chocolate] = await itemsOf(current)
+    const [biscuit] = await itemsOf(theirs)
+    await insert('food_consumptions', { item_id: bread!.id, consumed_on: '2026-12-08' })
+
+    const plan = { date: '2026-12-11', period: { start: '2026-12-07', end: '2026-12-13' }, next_cursor: null }
+    const breadRow = { id: bread!.id, meal: 'breakfast', category: 'Féculents', name: 'Pain', quantity: 40, unit: 'g', allowed: 2 }
+    const chocolateRow = { id: chocolate!.id, meal: 'snack', category: 'Plaisir', name: 'Chocolat', allowed: 1 }
+    expect((await call('GET', '/plan')).body).toEqual({ ...plan, items: [{ ...breadRow, used: 1, on_date: 0 }, { ...chocolateRow, used: 0, on_date: 0 }] })
+
+    const twice = { ok: true, items: [{ name: 'Pain', used: 3, allowed: 2 }] }
+    expect(await call('POST', '/plan', { item_id: bread!.id, date: '2026-12-11', count: 2 })).toEqual({ status: 200, body: twice })
+    // La même requête renvoyée, cette fois par le nom : rien de plus.
+    expect((await call('POST', '/plan', { date: '2026-12-11', meal: 'breakfast', name: 'pain', count: 2 })).body).toEqual(twice)
+    expect((await call('GET', '/plan?meal=breakfast')).body).toEqual({ ...plan, items: [{ ...breadRow, used: 3, on_date: 2 }] })
+    const mine = await admin.from('food_consumptions').select('consumed_on,created_by').eq('item_id', bread!.id).eq('consumed_on', '2026-12-11')
+    expect(mine.data).toEqual([{ consumed_on: '2026-12-11', created_by: LUCILE.id }, { consumed_on: '2026-12-11', created_by: LUCILE.id }])
+
+    // Plusieurs aliments d'un coup : le pain retiré, le chocolat noté.
+    const both = await call('POST', '/plan', { date: '2026-12-11', items: [{ meal: 'breakfast', name: 'Pain', count: 0 }, { meal: 'snack', name: 'CHOCOLAT', count: 1 }] })
+    expect(both.body).toEqual({ ok: true, items: [{ name: 'Pain', used: 1, allowed: 2 }, { name: 'Chocolat', used: 1, allowed: 1 }] })
+    const left = await admin.from('food_consumptions').select('item_id,consumed_on').order('consumed_on')
+    expect(left.data).toEqual([{ item_id: bread!.id, consumed_on: '2026-12-08' }, { item_id: chocolate!.id, consumed_on: '2026-12-11' }])
+
+    // Page par page, et une autre période par sa date.
+    expect((await call('GET', '/plan?limit=1')).body).toMatchObject({ items: [{ name: 'Pain' }], next_cursor: '1' })
+    expect((await call('GET', '/plan?limit=1&cursor=1')).body).toMatchObject({ items: [{ name: 'Chocolat' }], next_cursor: null })
+    expect((await call('GET', '/plan?date=2026-12-01')).body).toMatchObject({ period: { start: '2026-11-30', end: '2026-12-06' }, items: [{ used: 0 }, { used: 0 }] })
+
+    // L'aliment d'une autre personne ou un aliment inconnu : introuvable, et rien n'est écrit.
+    expect(await call('POST', '/plan', { item_id: biscuit!.id, date: '2026-12-11', count: 1 })).toEqual({ status: 404, body: { error: 'not_found', item_id: biscuit!.id } })
+    expect(await call('POST', '/plan', { date: '2026-12-11', meal: 'snack', name: 'Biscuit', count: 1 })).toEqual({ status: 404, body: { error: 'not_found', meal: 'snack', name: 'Biscuit' } })
+    // Dans les 7 derniers jours, mais dans la période d'avant : l'aliment de la période en cours n'y est pas.
+    expect((await call('POST', '/plan', { item_id: bread!.id, date: '2026-12-05', count: 1 })).status).toBe(404)
+    // Le même nom, lui, vise l'aliment de la période de ce jour-là.
+    expect((await call('POST', '/plan', { date: '2026-12-05', meal: 'breakfast', name: 'Pain', count: 1 })).body).toEqual({ ok: true, items: [{ name: 'Pain', used: 1, allowed: 2 }] })
+    expect((await admin.from('food_consumptions').select('id')).data).toHaveLength(3)
+  })
 })

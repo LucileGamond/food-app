@@ -6,13 +6,20 @@ Un lot n'est fini que si **tout** ceci est vrai :
 
 - les cas limites sont couverts par des tests — pour le tricot : avec et sans diagramme, avec et sans répétition, et vérifié sur **plusieurs patrons réels** (pas un seul exemple) ;
 - la couverture est ≥ 85 % ;
-- `npm run test:all` est vert (il enchaîne `lint`, `typecheck`, `check:functions`, `test:coverage`, `test:db`, `test:integration`, `test:e2e`).
+- les tests locaux sont verts, selon le choix de Lucile (voir ci-dessous).
+
+**Avant de lancer les tests d'un lot, demande à Lucile** : tout jouer, ou seulement les tests impactés ?
+
+- **Tout** : `npm run test:all` (il enchaîne `lint`, `typecheck`, `check:functions`, `test:coverage`, `test:db`, `test:integration`, `test:e2e`, une demi-heure environ).
+- **Impactés** : toujours `lint`, `typecheck`, `check:functions` et `test:coverage` ; puis seulement ce que le lot touche — `test:db` s'il y a une migration, les fichiers d'intégration et les E2E des écrans ou fonctions modifiés. Dis-lui dans la question ce que tu comptes jouer et ce que tu laisses de côté.
+
+Dans les deux cas, la CI rejoue toute la suite au push sur `main` et ne déploie que si elle est verte.
 
 Dis-le de toi-même avant de proposer le commit : Lucile ne doit pas avoir à demander « tu as bien testé tous les cas ? » ni « pense à la couverture ».
 
 ## Commit et push
 
-- **Sur une branche** : quand le lot est fini et que `npm run test:all` est vert, commite et pousse **sans demander**.
+- **Sur une branche** : quand le lot est fini et que les tests choisis sont verts, commite et pousse **sans demander**.
 - **Sur `main`** : demande l'accord de Lucile d'abord, toujours.
 
 ## Après chaque push : proposer de repartir à zéro

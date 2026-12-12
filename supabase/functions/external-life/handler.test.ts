@@ -1,4 +1,4 @@
-import { createHandler, DEFAULT_LIMIT, MAX_LIMIT, type Deps } from './handler.ts'
+import { createHandler, DEFAULT_LIMIT, MAX_DAY_COUNT, MAX_LIMIT, MAX_PLAN_ENTRIES, type Deps } from './handler.ts'
 
 // Les requêtes elles-mêmes sont vérifiées contre la vraie base (tests/integration/externalLife.test.ts) ; ici : la clé,
 // les routes, la lecture seule, la validation et les pannes, avec une base simulée.
@@ -6,6 +6,7 @@ import { createHandler, DEFAULT_LIMIT, MAX_LIMIT, type Deps } from './handler.ts
 const SUPABASE = 'https://projet.supabase.co'
 const PROFILE = '11111111-1111-1111-1111-111111111111'
 const LIST = '33333333-3333-3333-3333-333333333333'
+const ITEM = '44444444-4444-4444-4444-444444444444'
 const NOW = new Date('2026-12-11T23:30:00Z')
 
 type Table = unknown[] | number | ((params: URLSearchParams, init?: RequestInit) => unknown[])
@@ -55,7 +56,7 @@ describe('external-life', () => {
 
   it('ne connaît que ses routes', async () => {
     const { call } = setup()
-    for (const [method, path] of [['GET', '/'], ['GET', '/profiles'], ['DELETE', '/meals'], ['PATCH', '/shopping'], ['GET', '/water'], ['GET', '/meals/x'], ['GET', '/shopping/autre'], ['POST', '/shopping/lists']] as const) {
+    for (const [method, path] of [['GET', '/'], ['GET', '/profiles'], ['DELETE', '/meals'], ['PATCH', '/shopping'], ['GET', '/water'], ['GET', '/meals/x'], ['GET', '/shopping/autre'], ['POST', '/shopping/lists'], ['DELETE', '/plan'], ['GET', '/plan/x']] as const) {
       expect(await call(method, path, method === 'GET' ? undefined : {})).toEqual({ status: 404, body: { error: 'not_found' } })
     }
   })
@@ -72,7 +73,7 @@ describe('external-life', () => {
     const { call, calls } = setup({}, { allowWrites: false })
     expect((await call('GET', '/meals')).status).toBe(200)
     const reads = calls.length
-    for (const path of ['/meals', '/shopping', '/water', '/weight']) {
+    for (const path of ['/meals', '/shopping', '/water', '/weight', '/plan']) {
       expect(await call('POST', path, { volume_ml: 200 })).toEqual({ status: 403, body: { error: 'read_only' } })
     }
     expect(calls).toHaveLength(reads)
@@ -231,6 +232,164 @@ describe('external-life', () => {
     const event = (title: string, owner: string) => ({ title, location: 'Lyon', all_day: true, starts_at: null, ends_at: null, start_date: '2026-12-11', end_date: '2026-12-12', calendar_sources: { owner_id: owner } })
     const { call } = setup({ 'GET calendar_events': [event('À moi', PROFILE), event('À lui', 'autre')], 'GET user_settings': [{ hydration_goal_ml: 1500, agenda_scope: 'other' }] })
     expect((await call('GET', '/summary?date=2026-12-11')).body.events).toEqual([{ title: 'À lui', location: 'Lyon', all_day: true }])
+  })
+
+  describe('plan alimentaire', () => {
+    const period = { id: 'p1', start_date: '2026-12-07', end_date: '2026-12-13' }
+    const consumption = (id: string, consumed_on: string, created_at: string) => ({ id, consumed_on, created_at })
+    const item = (consumptions: unknown[]) => ({ id: ITEM, meal: 'BREAKFAST', name: 'Pain', allowed_occurrences: 3, consumptions })
+
+    it('liste les aliments de la période du jour avec leur quota et leurs consommations', async () => {
+      const { call, calls } = setup({
+        'GET food_periods': [period],
+        'GET food_period_items': [
+          { id: ITEM, meal: 'BREAKFAST', category: 'Féculents', name: 'Pain', quantity: 40, unit: 'g', allowed_occurrences: 7, consumptions: [{ consumed_on: '2026-12-11' }, { consumed_on: '2026-12-12' }, { consumed_on: '2026-12-12' }] },
+          { id: 'i2', meal: 'SNACK', category: 'Plaisir', name: 'Chocolat', quantity: null, unit: null, allowed_occurrences: 2, consumptions: [] },
+        ],
+      })
+      expect(await call('GET', '/plan')).toEqual({
+        status: 200,
+        body: {
+          date: '2026-12-12',
+          period: { start: '2026-12-07', end: '2026-12-13' },
+          items: [
+            { id: ITEM, meal: 'breakfast', category: 'Féculents', name: 'Pain', quantity: 40, unit: 'g', allowed: 7, used: 3, on_date: 2 },
+            { id: 'i2', meal: 'snack', category: 'Plaisir', name: 'Chocolat', allowed: 2, used: 0, on_date: 0 },
+          ],
+          next_cursor: null,
+        },
+      })
+      expect(Object.fromEntries(calls[0]!.params)).toMatchObject({ profile_id: `eq.${PROFILE}`, start_date: 'lte.2026-12-12', end_date: 'gte.2026-12-12' })
+      expect(calls[1]!.params.get('period_id')).toBe('eq.p1')
+      expect(calls[1]!.params.has('meal')).toBe(false)
+      await call('GET', '/plan?meal=snack&limit=1&cursor=1&date=2026-12-08')
+      expect(Object.fromEntries(calls.at(-1)!.params)).toMatchObject({ meal: 'eq.SNACK', limit: '2', offset: '1' })
+    })
+
+    it('refuse un moment inconnu, une date invalide, et répond not_found sans période ce jour-là', async () => {
+      const { call, calls } = setup()
+      expect(await call('GET', '/plan?meal=SNACK')).toEqual({ status: 400, body: { error: 'invalid_meal' } })
+      expect(await call('GET', '/plan?meal=brunch')).toEqual({ status: 400, body: { error: 'invalid_meal' } })
+      expect(await call('GET', '/plan?date=demain')).toEqual({ status: 400, body: { error: 'invalid_date' } })
+      expect(await call('GET', '/plan?limit=0')).toEqual({ status: 400, body: { error: 'invalid_limit' } })
+      expect(calls).toHaveLength(0)
+      expect(await call('GET', '/plan')).toEqual({ status: 404, body: { error: 'not_found' } })
+      expect(calls.map((c) => c.table)).toEqual(['food_periods'])
+    })
+
+    it('refuse une consommation mal formée avant de toucher à la base', async () => {
+      const { call, doFetch } = setup()
+      const valid = { item_id: ITEM, date: '2026-12-12', count: 1 }
+      const named = { date: '2026-12-12', meal: 'lunch', name: 'Pain', count: 1 }
+      const invalid = [
+        ...[{ item_id: 'pain' }, { item_id: 12 }, { item_id: undefined }, { count: -1 }, { count: 1.5 }, { count: '2' }, { count: undefined }, { count: MAX_DAY_COUNT + 1 }].map((change) => ({ ...valid, ...change })),
+        ...[{ meal: 'LUNCH' }, { meal: 'brunch' }, { meal: undefined }, { name: '  ' }, { name: 12 }, { name: undefined }, { item_id: 'pain' }].map((change) => ({ ...named, ...change })),
+        { date: '2026-12-12', items: [] },
+        { date: '2026-12-12', items: [null] },
+        { date: '2026-12-12', items: ['Pain'] },
+        { date: '2026-12-12', items: [{ meal: 'lunch', name: 'Pain', count: 1 }, { meal: 'lunch', name: 'Riz' }] },
+        { date: '2026-12-12', items: Array.from({ length: MAX_PLAN_ENTRIES + 1 }, (_, i) => ({ meal: 'lunch', name: `Aliment ${i}`, count: 1 })) },
+      ]
+      for (const body of invalid) expect(await call('POST', '/plan', body)).toEqual({ status: 400, body: { error: 'invalid_body' } })
+      expect((await call('POST', '/plan', { ...valid, date: '12/12/2026' })).body).toEqual({ error: 'invalid_date' })
+      expect((await call('POST', '/plan', { ...valid, date: '2026-12-13' })).body).toEqual({ error: 'date_out_of_range' })
+      expect((await call('POST', '/plan', { ...named, date: '2026-12-04' })).body).toEqual({ error: 'date_out_of_range' })
+      // La date des aliments d'un envoi groupé est celle de l'envoi.
+      expect((await call('POST', '/plan', { items: [{ ...named }] })).body).toEqual({ error: 'invalid_date' })
+      expect(doFetch).not.toHaveBeenCalled()
+    })
+
+    it('ne cherche que dans la période de la personne ce jour-là', async () => {
+      const none = setup()
+      expect(await none.call('POST', '/plan', { item_id: ITEM, date: '2026-12-12', count: 1 })).toEqual({ status: 404, body: { error: 'not_found' } })
+      expect(none.calls.map((c) => c.table)).toEqual(['food_periods'])
+      expect(Object.fromEntries(none.calls[0]!.params)).toMatchObject({ profile_id: `eq.${PROFILE}`, start_date: 'lte.2026-12-12', end_date: 'gte.2026-12-12' })
+
+      const { call, calls } = setup({ 'GET food_periods': [period], 'GET food_period_items': [item([])] })
+      // Un aliment d'une autre période ou d'une autre personne n'est pas dans la liste : introuvable.
+      expect(await call('POST', '/plan', { item_id: LIST, date: '2026-12-12', count: 1 })).toEqual({ status: 404, body: { error: 'not_found', item_id: LIST } })
+      expect(calls.at(-1)!.params.get('period_id')).toBe('eq.p1')
+      expect(await call('POST', '/plan', { date: '2026-12-12', meal: 'lunch', name: 'Pain', count: 1 })).toEqual({ status: 404, body: { error: 'not_found', meal: 'lunch', name: 'Pain' } })
+      expect(calls.every((c) => c.method === 'GET')).toBe(true)
+    })
+
+    it('ajoute ce qui manque pour atteindre le nombre demandé, au nom de la personne', async () => {
+      const { call, calls } = setup({ 'GET food_periods': [period], 'GET food_period_items': [item([consumption('c1', '2026-12-12', '2026-12-12T08:00:00+00:00'), consumption('c0', '2026-12-10', '2026-12-10T08:00:00+00:00')])], 'POST food_consumptions': [{ id: 'c2' }, { id: 'c3' }] })
+      expect(await call('POST', '/plan', { item_id: ITEM, date: '2026-12-12', count: 3, created_by: 'autre' })).toEqual({
+        status: 200,
+        // 4 consommations sur la période pour un quota de 3 : la dernière est hors plan.
+        body: { ok: true, items: [{ name: 'Pain', used: 4, allowed: 3 }] },
+      })
+      const row = { item_id: ITEM, consumed_on: '2026-12-12', created_by: PROFILE }
+      expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.body])).toEqual([['POST', [row, row]]])
+    })
+
+    it('ne change rien quand le nombre est déjà le bon', async () => {
+      const { call, calls } = setup({ 'GET food_periods': [period], 'GET food_period_items': [item([consumption('c1', '2026-12-12', '2026-12-12T08:00:00+00:00')])] })
+      expect((await call('POST', '/plan', { item_id: ITEM, date: '2026-12-12', count: 1 })).body).toEqual({ ok: true, items: [{ name: 'Pain', used: 1, allowed: 3 }] })
+      expect(calls.every((c) => c.method === 'GET')).toBe(true)
+    })
+
+    it('retire les consommations en trop, les plus récentes d’abord, sans toucher aux autres jours', async () => {
+      const day = [consumption('matin', '2026-12-11', '2026-12-11T07:00:00+00:00'), consumption('soir', '2026-12-11', '2026-12-11T19:00:00+00:00'), consumption('midi', '2026-12-11', '2026-12-11T12:00:00+00:00')]
+      const { call, calls } = setup({ 'GET food_periods': [period], 'GET food_period_items': [item([...day, consumption('veille', '2026-12-10', '2026-12-11T20:00:00+00:00')])] })
+      expect((await call('POST', '/plan', { item_id: ITEM, date: '2026-12-11', count: 1 })).body).toEqual({ ok: true, items: [{ name: 'Pain', used: 2, allowed: 3 }] })
+      expect(calls.at(-1)).toMatchObject({ method: 'DELETE', table: 'food_consumptions' })
+      expect(calls.at(-1)!.params.get('id')).toBe('in.(soir,midi)')
+      await call('POST', '/plan', { item_id: ITEM, date: '2026-12-11', count: 0 })
+      expect(calls.at(-1)!.params.get('id')).toBe('in.(soir,midi,matin)')
+    })
+
+    it('retrouve un aliment par son repas et son nom, sans tenir compte des accents ni des majuscules', async () => {
+      const food = (id: string, meal: string, name: string, consumptions: unknown[] = []) => ({ id, meal, name, allowed_occurrences: 2, consumptions })
+      const { call, calls } = setup({
+        'GET food_periods': [period],
+        'GET food_period_items': [food('pain-matin', 'BREAKFAST', 'Pain'), food('pain-midi', 'LUNCH', 'Pain'), food('pate', 'LUNCH', 'Pâte  feuilletée'), food('pates', 'LUNCH', 'Pâtes'), food('pates-exact', 'LUNCH', 'pates')],
+        'POST food_consumptions': [{ id: 'c1' }],
+      })
+      const written = async (name: string, meal = 'lunch') => {
+        await call('POST', '/plan', { date: '2026-12-12', meal, name, count: 1 })
+        return (calls.at(-1)!.body as { item_id: string }[]).map((row) => row.item_id)
+      }
+      expect(await written('Pain')).toEqual(['pain-midi'])
+      expect(await written(' pain ', 'breakfast')).toEqual(['pain-matin'])
+      expect(await written('PATE feuilletee')).toEqual(['pate'])
+      // Le nom exact l'emporte sur un nom seulement ressemblant.
+      expect(await written('pates')).toEqual(['pates-exact'])
+      expect(await written('Pâtes')).toEqual(['pates'])
+      expect((await call('POST', '/plan', { date: '2026-12-12', meal: 'dinner', name: 'Pain', count: 1 })).body).toEqual({ error: 'not_found', meal: 'dinner', name: 'Pain' })
+    })
+
+    it('note plusieurs aliments en une requête : un ajout et une suppression au plus', async () => {
+      const food = (id: string, name: string, consumptions: unknown[]) => ({ id, meal: 'LUNCH', name, allowed_occurrences: 5, consumptions })
+      const { call, calls } = setup({
+        'GET food_periods': [period],
+        'GET food_period_items': [food(ITEM, 'Pain', []), food('riz', 'Riz', [consumption('r1', '2026-12-12', '2026-12-12T12:00:00+00:00'), consumption('r2', '2026-12-12', '2026-12-12T12:01:00+00:00')]), food('yaourt', 'Yaourt', [consumption('y1', '2026-12-12', '2026-12-12T12:00:00+00:00')])],
+        'POST food_consumptions': [{ id: 'c1' }],
+      })
+      const items = [{ item_id: ITEM, count: 2 }, { meal: 'lunch', name: 'riz', count: 0 }, { meal: 'lunch', name: 'Yaourt', count: 1 }]
+      expect(await call('POST', '/plan', { date: '2026-12-12', items })).toEqual({
+        status: 200,
+        body: { ok: true, items: [{ name: 'Pain', used: 2, allowed: 5 }, { name: 'Riz', used: 0, allowed: 5 }, { name: 'Yaourt', used: 1, allowed: 5 }] },
+      })
+      const row = { item_id: ITEM, consumed_on: '2026-12-12', created_by: PROFILE }
+      const writes = calls.filter((c) => c.method !== 'GET')
+      expect(writes.map((c) => [c.method, c.body ?? c.params.get('id')])).toEqual([['POST', [row, row]], ['DELETE', 'in.(r2,r1)']])
+    })
+
+    it('n’écrit rien si un seul aliment de l’envoi est introuvable ou cité deux fois', async () => {
+      const { call, calls } = setup({ 'GET food_periods': [period], 'GET food_period_items': [item([])] })
+      const good = { item_id: ITEM, count: 1 }
+      expect(await call('POST', '/plan', { date: '2026-12-12', items: [good, { meal: 'snack', name: 'Chocola', count: 1 }] })).toEqual({ status: 404, body: { error: 'not_found', meal: 'snack', name: 'Chocola' } })
+      expect(await call('POST', '/plan', { date: '2026-12-12', items: [good, { meal: 'breakfast', name: 'pain', count: 2 }] })).toEqual({ status: 400, body: { error: 'invalid_body' } })
+      expect(calls.every((c) => c.method === 'GET')).toBe(true)
+    })
+
+    it('répond server_error quand la suppression échoue', async () => {
+      const { call, log } = setup({ 'GET food_periods': [period], 'GET food_period_items': [item([consumption('c1', '2026-12-12', '2026-12-12T08:00:00+00:00')])], 'DELETE food_consumptions': 503 })
+      expect(await call('POST', '/plan', { item_id: ITEM, date: '2026-12-12', count: 0 })).toEqual({ status: 500, body: { error: 'server_error' } })
+      expect(log).toHaveBeenCalledWith('external-life en erreur', { error: 'Error: suppression food_consumptions : 503' })
+    })
   })
 
   it('répond server_error, sans détail, quand la base ne répond pas', async () => {
