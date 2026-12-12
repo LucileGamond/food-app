@@ -80,4 +80,25 @@ describe('notifications Push', () => {
     expect(await unsubscribeDevice(fakeRegistration(subscription))).toBe(JSON_OK.endpoint)
     expect(subscription.unsubscribe).toHaveBeenCalled()
   })
+
+  it('retient si les notifications sont voulues sur cet appareil, même sans stockage', async () => {
+    const { pushWanted, rememberPushWanted } = await loadPush()
+    localStorage.clear()
+    expect(pushWanted()).toBe(false)
+    rememberPushWanted(true)
+    expect(pushWanted()).toBe(true)
+    rememberPushWanted(false)
+    expect(pushWanted()).toBe(false)
+
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('stockage indisponible')
+      },
+      setItem: () => {
+        throw new Error('stockage indisponible')
+      },
+    })
+    expect(() => rememberPushWanted(true)).not.toThrow()
+    expect(pushWanted()).toBe(false)
+  })
 })

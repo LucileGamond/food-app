@@ -5,6 +5,7 @@
 //   - toutes les heures, corps {"job": "plants"} : rappels d'arrosage du matin (à partir de 8 h, une fois par jour) ;
 //   - toutes les heures, corps {"job": "agenda"} : résumé du matin des rendez-vous (agenda.ts, branché par index.ts) ;
 //   - toutes les heures, corps {"job": "meals"} : rappel du soir des repas à noter (meals.ts, branché par index.ts) ;
+//   - à la demande (send_test_notification), corps {"job": "test", "profile_id": "…"} : notification de test ;
 //   - chaque nuit, corps {"job": "cleanup"} : suppression des fichiers (photos, PDF) que plus rien n'utilise.
 
 import { CLEANED_BUCKETS, orphanFiles, type CleanedBucket, type StoredFile } from './cleanup.ts'
@@ -16,12 +17,25 @@ import { buildShoppingMessage, QUIET_MS, readyGroups, type NotificationButton, t
 
 export interface DeviceSubscription {
   id: string
+  profile_id: string
   endpoint: string
   p256dh: string
   auth: string
 }
 
 export type SendResult = 'sent' | 'gone' | 'failed'
+
+/** Résultat d'un envoi, avec la réponse du service de notification quand il a échoué. */
+export interface SendOutcome {
+  result: SendResult
+  detail?: string
+}
+
+/** Rappels qu'on peut rendre (release_reminder) pour qu'ils repartent au passage suivant. */
+export type ReminderKind = 'hydration' | 'plants' | 'agenda' | 'meals'
+
+/** Attentes avant chaque nouvel essai d'un envoi raté. */
+export const RETRY_WAITS_MS = [1000, 3000]
 
 export type ActionKind = 'water' | 'plants'
 
@@ -45,7 +59,12 @@ export interface Deps {
   listFiles: (bucket: CleanedBucket) => Promise<StoredFile[]>
   referencedFiles: (bucket: CleanedBucket) => Promise<string[]>
   removeFiles: (bucket: CleanedBucket, paths: string[]) => Promise<void>
-  send: (subscription: DeviceSubscription, payload: PushPayload) => Promise<SendResult>
+  send: (subscription: DeviceSubscription, payload: PushPayload) => Promise<SendResult | SendOutcome>
+  /** Journal des envois : le résultat final pour cet appareil, après les nouveaux essais. */
+  recordSend?: (subscription: DeviceSubscription, payload: PushPayload, outcome: SendOutcome) => Promise<void>
+  /** Rend un rappel réservé : il repart au passage suivant de sa tâche planifiée. */
+  releaseReminder: (profileId: string, kind: ReminderKind) => Promise<void>
+  wait?: (ms: number) => Promise<void>
   deleteSubscriptions: (ids: string[]) => Promise<void>
   /**
    * Marque comme notifiés ceux des événements qui ne le sont pas encore, en une seule opération, et renvoie ceux-là :
@@ -57,7 +76,7 @@ export interface Deps {
 }
 
 /** Ce qu'il faut pour envoyer un message à des personnes (notifications de chaque module). */
-export type SendDeps = Pick<Deps, 'loadProfileSubscriptions' | 'send' | 'deleteSubscriptions'>
+export type SendDeps = Pick<Deps, 'loadProfileSubscriptions' | 'send' | 'deleteSubscriptions' | 'recordSend' | 'releaseReminder' | 'wait'>
 
 /** Notifications d'un module, déclenchées par leur tâche planifiée (corps {"job": "<nom>"}). */
 export type Jobs = Record<string, () => Promise<RunReport>>
@@ -77,6 +96,21 @@ export function parisHour(ms: number): number {
   return Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' }).format(ms))
 }
 
+/** Envoie à un appareil, avec de nouveaux essais tant que l'envoi échoue (panne passagère du service de notification). */
+export async function deliver(deps: Pick<Deps, 'send' | 'recordSend' | 'wait'>, subscription: DeviceSubscription, payload: PushPayload): Promise<SendResult> {
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  let outcome: SendOutcome
+  for (let attempt = 0; ; attempt++) {
+    const sent = await deps.send(subscription, payload)
+    outcome = typeof sent === 'string' ? { result: sent } : sent
+    if (outcome.result !== 'failed' || attempt >= RETRY_WAITS_MS.length) break
+    await wait(RETRY_WAITS_MS[attempt]!)
+  }
+  // Le journal ne doit jamais empêcher un envoi.
+  await deps.recordSend?.(subscription, payload, outcome).catch(() => undefined)
+  return outcome.result
+}
+
 export async function notifyPending(deps: Deps): Promise<RunReport> {
   const report: RunReport = { groups: 0, sent: 0, failed: 0, removed: 0 }
   const hour = parisHour(deps.now())
@@ -94,7 +128,7 @@ export async function notifyPending(deps: Deps): Promise<RunReport> {
       const payload = buildShoppingMessage(group)
       for (const subscription of await deps.loadSubscriptions(group.actor_id)) {
         if (gone.has(subscription.id)) continue // expiré : déjà constaté pour un groupe précédent
-        const result = await deps.send(subscription, payload)
+        const result = await deliver(deps, subscription, payload)
         if (result === 'sent') report.sent += 1
         else if (result === 'gone') gone.add(subscription.id)
         else report.failed += 1
@@ -111,19 +145,27 @@ export async function notifyPending(deps: Deps): Promise<RunReport> {
   return report
 }
 
-/** Un message par personne, sur tous ses appareils ; les abonnements expirés sont retirés. */
-export async function sendToProfiles(deps: SendDeps, messages:{ profileId: string; payload: PushPayload }[]): Promise<RunReport> {
+/**
+ * Un message par personne, sur tous ses appareils ; les abonnements expirés sont retirés. Avec `reminder`, le rappel
+ * d'une personne qu'aucun appareil n'a reçu (tous en échec) est rendu : il repart au passage suivant.
+ */
+export async function sendToProfiles(deps: SendDeps, messages: { profileId: string; payload: PushPayload }[], reminder?: ReminderKind): Promise<RunReport> {
   const report: RunReport = { groups: 0, sent: 0, failed: 0, removed: 0 }
   const gone: string[] = []
   try {
     for (const { profileId, payload } of messages) {
       report.groups += 1
+      let sent = 0
+      let failed = 0
       for (const subscription of await deps.loadProfileSubscriptions(profileId)) {
-        const result = await deps.send(subscription, payload)
-        if (result === 'sent') report.sent += 1
+        const result = await deliver(deps, subscription, payload)
+        if (result === 'sent') sent += 1
         else if (result === 'gone') gone.push(subscription.id)
-        else report.failed += 1
+        else failed += 1
       }
+      report.sent += sent
+      report.failed += failed
+      if (reminder && sent === 0 && failed > 0) await deps.releaseReminder(profileId, reminder).catch(() => undefined)
     }
   } finally {
     if (gone.length > 0) {
@@ -163,7 +205,7 @@ export async function notifyHydration(deps: Deps): Promise<RunReport> {
     const payload = await withButtons(deps, reminder.profile_id, buildHydrationMessage(reminder), buttons, 'water', { volumes })
     messages.push({ profileId: reminder.profile_id, payload })
   }
-  return sendToProfiles(deps, messages)
+  return sendToProfiles(deps, messages, 'hydration')
 }
 
 export async function notifyPlants(deps: Deps): Promise<RunReport> {
@@ -176,8 +218,10 @@ export async function notifyPlants(deps: Deps): Promise<RunReport> {
   for (const profileId of await deps.claimPlantReminders()) {
     messages.push({ profileId, payload: await withButtons(deps, profileId, payload, [wateredButton(due)], 'plants', { waterings: wateringsOf(due) }) })
   }
-  return sendToProfiles(deps, messages)
+  return sendToProfiles(deps, messages, 'plants')
 }
+
+export const TEST_MESSAGE: PushPayload = { title: 'Notification de test 🔔', body: 'Les notifications arrivent bien sur cet appareil.', url: '/reglages', tag: 'test' }
 
 export async function cleanupFiles(deps: Deps): Promise<{ removed: number }> {
   let removed = 0
@@ -202,7 +246,7 @@ export function createHandler(deps: Deps, jobs: Jobs = {}) {
     if (request.method !== 'POST') return json({ error: 'Méthode non autorisée.' }, 405)
     if (!deps.secret || !sameSecret(request.headers.get('x-cron-secret'), deps.secret)) return json({ error: 'Non autorisé.' }, 401)
     try {
-      const body = (await request.json().catch(() => null)) as { job?: unknown } | null
+      const body = (await request.json().catch(() => null)) as { job?: unknown; profile_id?: unknown } | null
       if (body?.job === 'cleanup') {
         const result = await cleanupFiles(deps)
         if (result.removed > 0) deps.log?.('fichiers inutilisés supprimés', result)
@@ -211,11 +255,13 @@ export function createHandler(deps: Deps, jobs: Jobs = {}) {
       const job = typeof body?.job === 'string' && Object.hasOwn(jobs, body.job) ? jobs[body.job] : undefined
       const report = job
         ? await job()
-        : body?.job === 'hydration'
-          ? await notifyHydration(deps)
-          : body?.job === 'plants'
-            ? await notifyPlants(deps)
-            : await notifyPending(deps)
+        : body?.job === 'test' && typeof body.profile_id === 'string'
+          ? await sendToProfiles(deps, [{ profileId: body.profile_id, payload: TEST_MESSAGE }])
+          : body?.job === 'hydration'
+            ? await notifyHydration(deps)
+            : body?.job === 'plants'
+              ? await notifyPlants(deps)
+              : await notifyPending(deps)
       if (report.groups > 0) deps.log?.('notifications envoyées', { ...report })
       return json(report)
     } catch (error) {

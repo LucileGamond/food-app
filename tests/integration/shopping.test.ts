@@ -188,6 +188,29 @@ describe('push api', () => {
     await expect(eric.api.push.saveSubscription({ ...device, endpoint: 'https://pirate.exemple/x' })).rejects.toBeInstanceOf(AppError)
   })
 
+  it('liste mes derniers envois, les plus récents d’abord, et demande une notification de test', async () => {
+    const lucile = await signedInApi(LUCILE.email)
+    const eric = await signedInApi(ERIC.email)
+    await admin().from('push_log').delete().gte('id', 0)
+    const { error } = await admin()
+      .from('push_log')
+      .insert([
+        { profile_id: LUCILE.id, kind: 'hydration', result: 'failed', detail: '503', created_at: '2026-12-10T10:00:00Z' },
+        { profile_id: LUCILE.id, kind: 'test', result: 'sent', created_at: '2026-12-11T10:00:00Z' },
+        { profile_id: ERIC.id, kind: 'agenda', result: 'gone', created_at: '2026-12-11T11:00:00Z' },
+      ])
+    expect(error).toBeNull()
+    expect((await lucile.api.push.listRecentSends()).map((s) => [s.kind, s.result, s.detail])).toEqual([
+      ['test', 'sent', null],
+      ['hydration', 'failed', '503'],
+    ])
+    expect(await lucile.api.push.listRecentSends(1)).toHaveLength(1)
+    expect((await eric.api.push.listRecentSends()).map((s) => s.kind)).toEqual(['agenda'])
+    // En local, le Vault n'a ni l'adresse ni le secret de la fonction : rien n'est envoyé.
+    expect(await lucile.api.push.sendTest()).toBe(false)
+    await admin().from('push_log').delete().gte('id', 0)
+  })
+
   it('ajoute plusieurs articles en une fois, avec un événement par article', async () => {
     const { api } = await signedInApi()
     const list = await api.shopping.createList('Depuis le planning')

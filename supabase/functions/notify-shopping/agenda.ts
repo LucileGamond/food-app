@@ -63,5 +63,5 @@ export async function notifyAgenda(deps: AgendaNotifyDeps): Promise<RunReport> {
     const payload = buildAgendaMessage(entries, day, recipient)
     return payload ? [{ profileId: recipient.profileId, payload }] : []
   })
-  return sendToProfiles(deps, messages)
+  return sendToProfiles(deps, messages, 'agenda')
 }

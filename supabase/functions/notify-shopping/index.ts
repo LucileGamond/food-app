@@ -5,10 +5,10 @@
 //   VAPID_KEYS     paire de clés VAPID au format JWK : {"publicKey": {...}, "privateKey": {...}}
 //   VAPID_SUBJECT  contact du serveur d'envoi (URL https ou mailto:)
 
-import { ApplicationServer, importVapidKeys, PushMessageError } from '@negrel/webpush'
+import { ApplicationServer, importVapidKeys, PushMessageError, Urgency } from '@negrel/webpush'
 import { createClient } from '@supabase/supabase-js'
 import { notifyAgenda, type AgendaNotifyDeps } from './agenda.ts'
-import { createHandler, type Deps, type DeviceSubscription } from './handler.ts'
+import { createHandler, type Deps, type DeviceSubscription, type SendOutcome } from './handler.ts'
 import { notifyMeals, type MealsNotifyDeps } from './meals.ts'
 import { isAgendaScope } from '../_shared/agenda/scope.ts'
 import { addDays, toCivilDate } from '../_shared/watering/civil-date.ts'
@@ -27,15 +27,18 @@ function applicationServer(): Promise<ApplicationServer> {
   return server
 }
 
-async function send(subscription: DeviceSubscription, payload: PushPayload) {
+async function send(subscription: DeviceSubscription, payload: PushPayload): Promise<SendOutcome> {
   try {
     const subscriber = (await applicationServer()).subscribe({ endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } })
-    await subscriber.pushTextMessage(JSON.stringify(payload), { ttl: 24 * 3600 })
-    return 'sent' as const
+    // Urgence haute : sans elle, un téléphone en veille garde la notification jusqu'à son réveil.
+    await subscriber.pushTextMessage(JSON.stringify(payload), { ttl: 24 * 3600, urgency: Urgency.High })
+    return { result: 'sent' }
   } catch (error) {
-    if (error instanceof PushMessageError && error.isGone()) return 'gone' as const
+    const status = error instanceof PushMessageError ? error.response.status : null
+    // 404 comme 410 : l'abonnement n'existe plus chez le service de notification.
+    if (status === 404 || status === 410) return { result: 'gone', detail: String(status) }
     console.log(JSON.stringify({ message: 'envoi impossible', error: String(error) }))
-    return 'failed' as const
+    return { result: 'failed', detail: String(error).slice(0, 200) }
   }
 }
 
@@ -75,10 +78,10 @@ const deps: Deps = {
     const muted = await db.from('user_settings').select('profile_id').or('muted_notifications.cs.{courses},disabled_pages.cs.{courses}')
     if (muted.error) throw muted.error
     const excluded = new Set(muted.data.map((row) => row.profile_id as string))
-    return data.filter((row) => !excluded.has(row.profile_id)).map(({ profile_id: _, ...subscription }) => subscription)
+    return data.filter((row) => !excluded.has(row.profile_id))
   },
   async loadProfileSubscriptions(profileId) {
-    const { data, error } = await db.from('push_subscriptions').select('id, endpoint, p256dh, auth').eq('profile_id', profileId)
+    const { data, error } = await db.from('push_subscriptions').select('id, endpoint, p256dh, auth, profile_id').eq('profile_id', profileId)
     if (error) throw error
     return data
   },
@@ -149,6 +152,15 @@ const deps: Deps = {
     return data as string
   },
   send,
+  async recordSend(subscription, payload, outcome) {
+    // Type de notification : le début de son étiquette (« shopping-<liste> », « agenda-<jour> », « test »…).
+    const { error } = await db.from('push_log').insert({ profile_id: subscription.profile_id, kind: payload.tag.split('-')[0], result: outcome.result, detail: outcome.detail ?? null })
+    if (error) throw error
+  },
+  async releaseReminder(profileId, kind) {
+    const { error } = await db.rpc('release_reminder', { p_profile_id: profileId, p_kind: kind })
+    if (error) throw error
+  },
   async deleteSubscriptions(ids) {
     const { error } = await db.from('push_subscriptions').delete().in('id', ids)
     if (error) throw error
@@ -191,6 +203,8 @@ const AGENDA_COLUMNS = 'uid, title, location, all_day, starts_at, ends_at, start
 const agendaDeps: AgendaNotifyDeps = {
   now: deps.now,
   send: deps.send,
+  recordSend: deps.recordSend,
+  releaseReminder: deps.releaseReminder,
   loadProfileSubscriptions: deps.loadProfileSubscriptions,
   deleteSubscriptions: deps.deleteSubscriptions,
   async claimAgendaReminders() {
@@ -226,6 +240,8 @@ const agendaDeps: AgendaNotifyDeps = {
 const mealsDeps: MealsNotifyDeps = {
   now: deps.now,
   send: deps.send,
+  recordSend: deps.recordSend,
+  releaseReminder: deps.releaseReminder,
   loadProfileSubscriptions: deps.loadProfileSubscriptions,
   deleteSubscriptions: deps.deleteSubscriptions,
   async claimMealReminders() {

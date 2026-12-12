@@ -9,6 +9,7 @@ import { BuildInfo } from '@/components/BuildInfo'
 import { PageHeader } from '@/components/PageHeader'
 import { LoadError } from '@/components/LoadError'
 import { LlmUsageSettings } from '@/components/LlmUsageSettings'
+import { PushCheck } from '@/components/Notifications'
 import { useSettings } from '@/app/SettingsContext'
 import { MealRulesSettings } from '@/modules/repas/components/MealRulesSettings'
 import { RavelrySettings } from '@/modules/tricot/components/RavelrySettings'
@@ -238,6 +239,7 @@ export function SettingsPage() {
               </Button>
             )}
           </div>
+          {status === 'on' && <PushCheck />}
           <ul>
             {NOTIFICATION_TOPICS.map((topic) => {
               const pageOn = isPageEnabled(settings, topic.page)

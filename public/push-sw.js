@@ -33,6 +33,14 @@ self.addEventListener('push', (event) => {
   )
 })
 
+// Abonnement renouvelé par le navigateur : on le recrée ici, l'application l'enregistre à sa prochaine ouverture
+// (useNotifications).
+self.addEventListener('pushsubscriptionchange', (event) => {
+  const options = event.oldSubscription && event.oldSubscription.options
+  if (event.newSubscription || !options) return
+  event.waitUntil(self.registration.pushManager.subscribe(options).catch(() => undefined))
+})
+
 /** Ouvre (ou ramène au premier plan) l'application sur une de ses pages, jamais une adresse externe. */
 function openApp(path) {
   const target = new URL(path || '/courses', self.location.origin)

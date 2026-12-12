@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { errorMessage, type Api } from '@/api'
-import { currentDevicePush, PushPermissionError, pushRegistration, rememberPushConfig, subscribeDevice, unsubscribeDevice, type PushStatus } from '@/lib/push'
+import { currentDevicePush, PushPermissionError, pushRegistration, pushWanted, rememberPushConfig, rememberPushWanted, subscribeDevice, unsubscribeDevice, type PushStatus } from '@/lib/push'
 
 export interface NotificationsState {
   status: PushStatus | 'loading'
@@ -27,9 +27,17 @@ export function useNotifications(api: Api): NotificationsState {
         else if (Notification.permission === 'denied') next = 'denied'
         else {
           const device = await currentDevicePush(registration)
-          next = device && (await api.push.isSubscribed(device.endpoint)) ? 'on' : 'off'
+          if (device && (await api.push.isSubscribed(device.endpoint))) next = 'on'
+          else if (Notification.permission === 'granted' && (device || pushWanted())) {
+            // Abonnement perdu (renouvelé par le navigateur, retiré par le serveur, déconnexion) : recréé sans rien demander.
+            await api.push.saveSubscription({ ...(device ?? (await subscribeDevice(registration))), userAgent: navigator.userAgent })
+            next = 'on'
+          } else next = 'off'
         }
-        if (next === 'on') void rememberPushConfig()
+        if (next === 'on') {
+          void rememberPushConfig()
+          rememberPushWanted(true)
+        }
         if (active) setStatus(next)
       } catch {
         if (active) setStatus('off')
@@ -48,6 +56,7 @@ export function useNotifications(api: Api): NotificationsState {
       const device = await subscribeDevice(registration)
       await api.push.saveSubscription({ ...device, userAgent: navigator.userAgent })
       void rememberPushConfig()
+      rememberPushWanted(true)
       setStatus('on')
       toast.success('Notifications activées sur cet appareil')
     } catch (error) {
@@ -64,6 +73,7 @@ export function useNotifications(api: Api): NotificationsState {
       const registration = await pushRegistration()
       const endpoint = registration ? await unsubscribeDevice(registration) : null
       if (endpoint) await api.push.deleteSubscription(endpoint)
+      rememberPushWanted(false)
       setStatus('off')
       toast.success('Notifications désactivées sur cet appareil')
     } catch (error) {

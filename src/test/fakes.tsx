@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { Toaster } from 'sonner'
 import { vi } from 'vitest'
 import type { Api } from '@/api'
+import type { PushSend } from '@/api/push'
 import type { RecipeUsages } from '@/api/recipes'
 import type { LinkableRecipe } from '@/lib/autoLinks'
 import type { SavedProgress } from '@/lib/cooking'
@@ -168,6 +169,8 @@ export function fakeApi(): FakeApi {
       saveSubscription: vi.fn(async () => undefined),
       isSubscribed: vi.fn(async () => false),
       deleteSubscription: vi.fn(async () => undefined),
+      sendTest: vi.fn(async () => true),
+      listRecentSends: vi.fn(async () => [] as PushSend[]),
     },
     settings: {
       getSettings: vi.fn(async (): Promise<UserSettings> => DEFAULT_SETTINGS),

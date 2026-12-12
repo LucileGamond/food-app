@@ -1,4 +1,4 @@
-import { createHandler, notifyHydration, notifyPending, notifyPlants, parisHour, sameSecret, type Deps, type DeviceSubscription } from './handler.ts'
+import { createHandler, deliver, notifyHydration, notifyPending, notifyPlants, parisHour, RETRY_WAITS_MS, sameSecret, TEST_MESSAGE, type Deps, type DeviceSubscription } from './handler.ts'
 import { CLEANUP_MIN_AGE_MS, orphanFiles, type CleanedBucket, type StoredFile } from './cleanup.ts'
 import { buildHydrationMessage, drinkButtons, liters, type HydrationReminder } from './hydration.ts'
 import { buildPlantsMessage, duePlants, wateredButton, wateringsOf, type PlantData } from './plants.ts'
@@ -83,6 +83,9 @@ function setup(
     loadPendingEvents: vi.fn(async () => events),
     loadSubscriptions: vi.fn(async (exclude: string) => Object.entries(subscriptions).flatMap(([profile, list]) => (profile === exclude ? [] : list))),
     send: vi.fn<Deps['send']>(async () => 'sent'),
+    recordSend: vi.fn<NonNullable<Deps['recordSend']>>(async () => undefined),
+    releaseReminder: vi.fn<Deps['releaseReminder']>(async () => undefined),
+    wait: vi.fn(async (_ms: number) => undefined),
     deleteSubscriptions: vi.fn(async () => undefined),
     // Base simulée : un événement n'est réservé qu'une fois, même par deux exécutions.
     reserveEvents: vi.fn(async (ids: number[]) => ids.filter((id) => !reserved.has(id) && Boolean(reserved.add(id)))),
@@ -100,7 +103,7 @@ function setup(
   return deps
 }
 
-const device = (id: string): DeviceSubscription => ({ id, endpoint: `https://push.exemple/${id}`, p256dh: 'k', auth: 'a' })
+const device = (id: string): DeviceSubscription => ({ id, profile_id: 'p', endpoint: `https://push.exemple/${id}`, p256dh: 'k', auth: 'a' })
 
 describe('envoi', () => {
   it('prévient les appareils des autres, jamais ceux de l’auteur', async () => {
@@ -115,10 +118,12 @@ describe('envoi', () => {
 
   it('supprime les abonnements expirés et marque les événements même en cas d’échec', async () => {
     const deps = setup([event('ADDED', 'Farine')], { lucile: [device('a'), device('b'), device('c')] })
-    deps.send.mockResolvedValueOnce('gone').mockResolvedValueOnce('failed').mockResolvedValueOnce('sent')
+    deps.send.mockImplementation(async (sub) => (sub.id === 'a' ? 'gone' : sub.id === 'b' ? 'failed' : 'sent'))
     expect(await notifyPending(deps)).toEqual({ groups: 1, sent: 1, failed: 1, removed: 1 })
     expect(deps.deleteSubscriptions).toHaveBeenCalledWith(['a'])
     expect(deps.reserveEvents).toHaveBeenCalled()
+    // Courses : pas de rappel à rendre, les événements restent marqués.
+    expect(deps.releaseReminder).not.toHaveBeenCalled()
   })
 
   it('réserve les événements avant l’envoi : deux exécutions simultanées n’envoient qu’une fois', async () => {
@@ -216,9 +221,67 @@ describe('rappels d’hydratation', () => {
 
   it('compte les échecs et ne fait rien sans rappel dû', async () => {
     const deps = setup([], { lucile: [device('tel')] }, new Set(), [{ profile_id: 'lucile', drunk_ml: 0, goal_ml: 1500 }])
-    deps.send.mockResolvedValueOnce('failed')
+    deps.send.mockResolvedValue('failed')
     expect(await notifyHydration(deps)).toEqual({ groups: 1, sent: 0, failed: 1, removed: 0 })
     expect(await notifyHydration(setup([]))).toEqual({ groups: 0, sent: 0, failed: 0, removed: 0 })
+  })
+})
+
+describe('envois ratés', () => {
+  const payload = { title: 't', body: 'b', url: '/', tag: 'hydration' }
+
+  it('réessaie un envoi raté, et note au journal le résultat final seulement', async () => {
+    const deps = setup([])
+    deps.send.mockResolvedValueOnce('failed').mockResolvedValueOnce({ result: 'failed', detail: '503' }).mockResolvedValueOnce('sent')
+    expect(await deliver(deps, device('tel'), payload)).toBe('sent')
+    expect(deps.send).toHaveBeenCalledTimes(3)
+    expect(deps.wait.mock.calls.map(([ms]) => ms)).toEqual(RETRY_WAITS_MS)
+    expect(deps.recordSend).toHaveBeenCalledExactlyOnceWith(device('tel'), payload, { result: 'sent' })
+  })
+
+  it('abandonne après le dernier essai, avec la réponse du service de notification', async () => {
+    const deps = setup([])
+    deps.send.mockResolvedValue({ result: 'failed', detail: '403 Forbidden' })
+    expect(await deliver(deps, device('tel'), payload)).toBe('failed')
+    expect(deps.send).toHaveBeenCalledTimes(RETRY_WAITS_MS.length + 1)
+    expect(deps.recordSend).toHaveBeenCalledExactlyOnceWith(device('tel'), payload, { result: 'failed', detail: '403 Forbidden' })
+  })
+
+  it('ne réessaie pas un abonnement expiré, et envoie même si le journal est en panne', async () => {
+    const deps = setup([])
+    deps.send.mockResolvedValueOnce('gone')
+    deps.recordSend.mockRejectedValue(new Error('base indisponible'))
+    expect(await deliver(deps, device('tel'), payload)).toBe('gone')
+    expect(deps.send).toHaveBeenCalledTimes(1)
+    expect(await deliver(deps, device('tel'), payload)).toBe('sent')
+  })
+
+  it('attend vraiment entre deux essais, et se passe de journal', async () => {
+    vi.useFakeTimers()
+    try {
+      const send = vi.fn<Deps['send']>().mockResolvedValueOnce('failed').mockResolvedValueOnce('sent')
+      const result = deliver({ send }, device('tel'), payload)
+      await vi.advanceTimersByTimeAsync(RETRY_WAITS_MS[0]! - 1)
+      expect(send).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await result).toBe('sent')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rend le rappel d’une personne qu’aucun appareil n’a reçu : il repart au passage suivant', async () => {
+    const reminders = [
+      { profile_id: 'lucile', drunk_ml: 0, goal_ml: 1500 },
+      { profile_id: 'eric', drunk_ml: 0, goal_ml: 1500 },
+      { profile_id: 'lea', drunk_ml: 0, goal_ml: 1500 },
+    ]
+    const deps = setup([], { lucile: [device('tel'), device('pc')], eric: [device('tel-eric'), device('pc-eric')], lea: [device('tel-lea')] }, new Set(), reminders)
+    // Lucile : rien reçu ; Eric : reçu sur un de ses deux appareils ; Léa : abonnement expiré (rien à réessayer).
+    deps.send.mockImplementation(async (sub) => (sub.id === 'tel-lea' ? 'gone' : sub.id === 'tel-eric' ? 'sent' : 'failed'))
+    deps.releaseReminder.mockRejectedValueOnce(new Error('base indisponible'))
+    expect(await notifyHydration(deps)).toEqual({ groups: 3, sent: 1, failed: 3, removed: 1 })
+    expect(deps.releaseReminder.mock.calls).toEqual([['lucile', 'hydration']])
   })
 })
 
@@ -268,6 +331,13 @@ describe('rappels d’arrosage', () => {
     expect(wateringsOf(due)[0]).toEqual({ plant_id: 'p-monstera', rule_id: 'r', scheduled_on: '2026-10-22', amount_ml: 250 })
     expect(deps.send.mock.calls.map(([, payload]) => payload.token)).toEqual(['jeton-lucile', 'jeton-eric'])
     expect(deps.send.mock.calls[0]![1].actions).toEqual([{ action: 'watered', title: 'Tout est arrosé' }])
+  })
+
+  it('rend le rappel si aucun appareil ne l’a reçu', async () => {
+    const deps = { ...setup([], { lucile: [device('tel')] }, new Set(), [], PLANTS, ['lucile']), now: () => MORNING }
+    deps.send.mockResolvedValue('failed')
+    await notifyPlants(deps)
+    expect(deps.releaseReminder).toHaveBeenCalledWith('lucile', 'plants')
   })
 
   it('rien à arroser : personne n’est réservé (une plante à arroser plus tard dans la journée sera rappelée)', async () => {
@@ -356,6 +426,16 @@ describe('handler', () => {
     expect(deps.claimHydrationReminders).toHaveBeenCalled()
     expect(deps.loadPendingEvents).not.toHaveBeenCalled()
     expect(deps.send.mock.calls[0]![1]).toMatchObject({ tag: 'hydration' })
+  })
+
+  it('envoie la notification de test à la personne qui la demande', async () => {
+    const deps = setup([], { lucile: [device('tel')], eric: [device('tel-eric')] })
+    const response = await createHandler(deps)(post('secret-cron', { job: 'test', profile_id: 'lucile' }))
+    expect(await response.json()).toEqual({ groups: 1, sent: 1, failed: 0, removed: 0 })
+    expect(deps.send.mock.calls).toEqual([[device('tel'), TEST_MESSAGE]])
+    // Sans personne : la tâche par défaut (courses), rien n'est envoyé au hasard.
+    await createHandler(deps)(post('secret-cron', { job: 'test' }))
+    expect(deps.send).toHaveBeenCalledTimes(1)
   })
 
   it('exige le secret partagé avec la tâche planifiée', async () => {

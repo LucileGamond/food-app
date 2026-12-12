@@ -63,6 +63,26 @@ export async function unsubscribeDevice(registration: ServiceWorkerRegistration)
   return subscription.endpoint
 }
 
+const WANTED_KEY = 'food:notifications-wanted'
+
+/** Notifications voulues sur cet appareil (activées ici, pas désactivées depuis) : un abonnement perdu est recréé. */
+export function pushWanted(): boolean {
+  try {
+    return localStorage.getItem(WANTED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function rememberPushWanted(wanted: boolean): void {
+  try {
+    if (wanted) localStorage.setItem(WANTED_KEY, '1')
+    else localStorage.removeItem(WANTED_KEY)
+  } catch {
+    // Stockage indisponible : un abonnement perdu devra être réactivé à la main.
+  }
+}
+
 /** Cache où le service worker lit l'adresse et la clé publique de la base (boutons des notifications, public/push-sw.js). */
 export const PUSH_CONFIG_CACHE = 'life-push-config'
 export const PUSH_CONFIG_KEY = '/push-config.json'

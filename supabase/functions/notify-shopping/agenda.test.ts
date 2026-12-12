@@ -47,10 +47,12 @@ function setup(recipients: AgendaRecipient[], subscriptions: Record<string, Devi
     loadProfileSubscriptions: vi.fn(async (profile: string) => subscriptions[profile] ?? []),
     send: vi.fn<Deps['send']>(async () => 'sent'),
     deleteSubscriptions: vi.fn(async () => undefined),
+    releaseReminder: vi.fn<Deps['releaseReminder']>(async () => undefined),
+    wait: vi.fn(async () => undefined),
   } satisfies AgendaNotifyDeps
 }
 
-const device = (id: string): DeviceSubscription => ({ id, endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a' })
+const device = (id: string): DeviceSubscription => ({ id, profile_id: 'p', endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a' })
 
 describe('envoi du résumé', () => {
   it('à chacun selon ses agendas affichés ; personne si rien de prévu', async () => {
@@ -80,6 +82,13 @@ describe('envoi du résumé', () => {
     await expect(notifyAgenda(deps)).rejects.toThrow('base indisponible')
     expect(deps.claimAgendaReminders).not.toHaveBeenCalled()
     expect(deps.send).not.toHaveBeenCalled()
+  })
+
+  it('rend le résumé si aucun appareil ne l’a reçu', async () => {
+    const deps = setup([{ profileId: 'lucile', scope: 'all' }], { lucile: [device('l1')] })
+    deps.send.mockResolvedValue('failed')
+    expect(await notifyAgenda(deps)).toMatchObject({ sent: 0, failed: 1 })
+    expect(deps.releaseReminder).toHaveBeenCalledWith('lucile', 'agenda')
   })
 
   it('branché sur la tâche « agenda » du handler', async () => {

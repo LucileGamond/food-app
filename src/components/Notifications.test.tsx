@@ -4,7 +4,7 @@ import { setupUser } from '@/test/user'
 import { AppError } from '@/api'
 import { Layout } from '@/components/Layout'
 import { SettingsPage } from '@/pages/SettingsPage'
-import { currentDevicePush, PushPermissionError, pushRegistration, subscribeDevice, unsubscribeDevice } from '@/lib/push'
+import { currentDevicePush, PushPermissionError, pushRegistration, pushWanted, rememberPushWanted, subscribeDevice, unsubscribeDevice } from '@/lib/push'
 import { fakeApi, renderWithApp } from '@/test/fakes'
 
 vi.mock('@/lib/push', () => {
@@ -16,6 +16,8 @@ vi.mock('@/lib/push', () => {
     subscribeDevice: vi.fn(),
     unsubscribeDevice: vi.fn(),
     rememberPushConfig: vi.fn(async () => undefined),
+    pushWanted: vi.fn(() => false),
+    rememberPushWanted: vi.fn(),
   }
 })
 
@@ -42,6 +44,9 @@ describe('notifications de l’application', () => {
     vi.mocked(currentDevicePush).mockResolvedValue(null)
     vi.mocked(subscribeDevice).mockResolvedValue(DEVICE)
     vi.mocked(unsubscribeDevice).mockResolvedValue(DEVICE.endpoint)
+    vi.mocked(pushWanted).mockReturnValue(false)
+    vi.mocked(rememberPushWanted).mockClear()
+    vi.mocked(subscribeDevice).mockClear()
     vi.stubGlobal('Notification', { permission: 'default' })
     localStorage.clear()
   })
@@ -96,10 +101,12 @@ describe('notifications de l’application', () => {
     await user.click(screen.getByRole('button', { name: 'Activer sur cet appareil' }))
     expect(api.push.saveSubscription).toHaveBeenCalled()
     expect(await screen.findByText('Activées sur cet appareil.')).toBeInTheDocument()
+    expect(rememberPushWanted).toHaveBeenLastCalledWith(true)
 
     await user.click(screen.getByRole('button', { name: 'Désactiver sur cet appareil' }))
     expect(unsubscribeDevice).toHaveBeenCalledWith(registration)
     expect(api.push.deleteSubscription).toHaveBeenCalledWith(DEVICE.endpoint)
+    expect(rememberPushWanted).toHaveBeenLastCalledWith(false)
     expect(await screen.findByRole('button', { name: 'Activer sur cet appareil' })).toBeInTheDocument()
   })
 
@@ -175,5 +182,131 @@ describe('notifications de l’application', () => {
     api.push.isSubscribed.mockRejectedValueOnce(new AppError('Hors ligne'))
     renderLayout(api)
     expect(await screen.findByRole('region', { name: 'Activer les notifications' })).toBeInTheDocument()
+  })
+})
+
+describe('abonnement perdu', () => {
+  beforeEach(() => {
+    vi.mocked(pushRegistration).mockResolvedValue(registration)
+    vi.mocked(subscribeDevice).mockReset().mockResolvedValue(DEVICE)
+    vi.mocked(pushWanted).mockReturnValue(false)
+    vi.stubGlobal('Notification', { permission: 'granted' })
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('réenregistre l’abonnement de l’appareil que le serveur n’a plus (déconnexion, expiration)', async () => {
+    const api = fakeApi()
+    vi.mocked(currentDevicePush).mockResolvedValue(DEVICE)
+    renderLayout(api)
+    expect(await deviceStatus()).toHaveTextContent('Activées sur cet appareil.')
+    expect(api.push.saveSubscription).toHaveBeenCalledWith({ ...DEVICE, userAgent: navigator.userAgent })
+    expect(subscribeDevice).not.toHaveBeenCalled()
+    expect(screen.queryByRole('region', { name: 'Activer les notifications' })).not.toBeInTheDocument()
+  })
+
+  it('réabonne l’appareil dont le navigateur a perdu l’abonnement, si les notifications y étaient voulues', async () => {
+    const api = fakeApi()
+    vi.mocked(currentDevicePush).mockResolvedValue(null)
+    vi.mocked(pushWanted).mockReturnValue(true)
+    renderLayout(api)
+    expect(await deviceStatus()).toHaveTextContent('Activées sur cet appareil.')
+    expect(subscribeDevice).toHaveBeenCalledWith(registration)
+    expect(api.push.saveSubscription).toHaveBeenCalledWith({ ...DEVICE, userAgent: navigator.userAgent })
+  })
+
+  it('ne réabonne pas un appareil où elles ont été désactivées, ni sans autorisation', async () => {
+    const api = fakeApi()
+    vi.mocked(currentDevicePush).mockResolvedValue(null)
+    const { unmount } = renderLayout(api)
+    expect(await deviceStatus()).toHaveTextContent('Désactivées sur cet appareil.')
+    unmount()
+
+    vi.stubGlobal('Notification', { permission: 'default' })
+    vi.mocked(currentDevicePush).mockResolvedValue(DEVICE)
+    vi.mocked(pushWanted).mockReturnValue(true)
+    renderLayout(api)
+    expect(await deviceStatus()).toHaveTextContent('Désactivées sur cet appareil.')
+    expect(api.push.saveSubscription).not.toHaveBeenCalled()
+  })
+
+  it('reste désactivé si le réenregistrement échoue', async () => {
+    const api = fakeApi()
+    vi.mocked(currentDevicePush).mockResolvedValue(DEVICE)
+    api.push.saveSubscription.mockRejectedValueOnce(new AppError('Cet appareil est déjà associé à un autre compte'))
+    renderLayout(api)
+    expect(await deviceStatus()).toHaveTextContent('Désactivées sur cet appareil.')
+  })
+})
+
+describe('vérification des notifications (réglages)', () => {
+  const SENDS = [
+    { id: 3, kind: 'test', result: 'sent' as const, detail: null, sentAt: '2026-12-11T20:15:00Z' },
+    { id: 2, kind: 'hydration', result: 'failed' as const, detail: '403 Forbidden', sentAt: '2026-12-11T15:00:00Z' },
+    { id: 1, kind: 'inconnu', result: 'gone' as const, detail: '410', sentAt: '2026-12-10T08:05:00Z' },
+    { id: 0, kind: 'repas', result: 'failed' as const, detail: null, sentAt: '2026-12-09T20:15:00Z' },
+  ]
+
+  function subscribedApi() {
+    const api = fakeApi()
+    vi.mocked(pushRegistration).mockResolvedValue(registration)
+    vi.mocked(currentDevicePush).mockResolvedValue(DEVICE)
+    api.push.isSubscribed.mockResolvedValue(true)
+    return api
+  }
+
+  beforeEach(() => vi.stubGlobal('Notification', { permission: 'granted' }))
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('liste les derniers envois, avec la raison des échecs', async () => {
+    const api = subscribedApi()
+    api.push.listRecentSends.mockResolvedValue(SENDS)
+    renderLayout(api)
+    await screen.findByText(/Test · envoyée/)
+    const items = screen.getAllByRole('listitem').map((li) => li.textContent).filter((text) => text?.includes(' · '))
+    expect(items.map((text) => text!.replace(/^.*? · /, ''))).toEqual(['Test · envoyée', 'Eau · échec (403 Forbidden)', 'inconnu · abonnement expiré, appareil retiré', 'Repas · échec'])
+  })
+
+  it('n’est proposée que sur un appareil abonné', async () => {
+    vi.stubGlobal('Notification', { permission: 'default' })
+    vi.mocked(pushRegistration).mockResolvedValue(registration)
+    vi.mocked(currentDevicePush).mockResolvedValue(null)
+    renderLayout()
+    expect(await deviceStatus()).toHaveTextContent('Désactivées sur cet appareil.')
+    expect(screen.queryByRole('button', { name: 'Envoyer une notification de test' })).not.toBeInTheDocument()
+  })
+
+  it('demande une notification de test, puis relit le journal', async () => {
+    const api = subscribedApi()
+    renderLayout(api)
+    expect(await screen.findByText('Aucun envoi pour l’instant.')).toBeInTheDocument()
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = setupUser()
+    api.push.listRecentSends.mockResolvedValue(SENDS.slice(0, 1))
+    await user.click(screen.getByRole('button', { name: 'Envoyer une notification de test' }))
+    expect(await screen.findByText('Notification de test demandée : elle arrive dans quelques secondes')).toBeInTheDocument()
+    expect(api.push.listRecentSends).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await screen.findByText(/Test · envoyée/)).toBeInTheDocument()
+  })
+
+  it('dit quand le serveur ne peut pas envoyer, ou quand la demande échoue', async () => {
+    const user = setupUser()
+    const api = subscribedApi()
+    api.push.listRecentSends.mockRejectedValue(new AppError('Hors ligne'))
+    api.push.sendTest.mockResolvedValueOnce(false).mockRejectedValueOnce(new AppError("Impossible d'envoyer la notification de test."))
+    renderLayout(api)
+    const button = await screen.findByRole('button', { name: 'Envoyer une notification de test' })
+    await user.click(button)
+    expect(await screen.findByText('Ce serveur n’est pas configuré pour envoyer des notifications.')).toBeInTheDocument()
+    await user.click(button)
+    expect(await screen.findByText("Impossible d'envoyer la notification de test.")).toBeInTheDocument()
   })
 })

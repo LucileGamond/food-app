@@ -42,5 +42,5 @@ export async function notifyMeals(deps: MealsNotifyDeps): Promise<RunReport> {
     const payload = buildMealsMessage(reminder, day)
     return payload ? [{ profileId: reminder.profileId, payload }] : []
   })
-  return sendToProfiles(deps, messages)
+  return sendToProfiles(deps, messages, 'meals')
 }

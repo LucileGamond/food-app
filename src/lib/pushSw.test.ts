@@ -19,6 +19,7 @@ function loadWorker({ config = true, response = new Response(JSON.stringify({ ki
   if (config) store.set(PUSH_CONFIG_KEY, new Response(JSON.stringify({ url: BASE, key: 'cle-publique' })))
   const caches = { open: async (name: string) => ({ match: async (key: string) => (name === PUSH_CONFIG_CACHE ? store.get(key)?.clone() : undefined) }) }
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => response)
+  const subscribe = vi.fn(async (_options: unknown) => ({}))
   const self = {
     location: { origin: ORIGIN },
     addEventListener: (type: string, listener: (event: unknown) => void) => (listeners[type] ??= []).push(listener),
@@ -31,6 +32,7 @@ function loadWorker({ config = true, response = new Response(JSON.stringify({ ki
         shown.push(notification)
       },
       getNotifications: async ({ tag }: { tag: string }) => shown.filter((n) => n.options.tag === tag),
+      pushManager: { subscribe },
     },
     clients: { matchAll: async () => [], openWindow: async (url: string) => void opened.push(url) },
   }
@@ -43,7 +45,7 @@ function loadWorker({ config = true, response = new Response(JSON.stringify({ ki
   }
   const push = (data: unknown) => dispatch('push', { data: { json: () => data, text: () => JSON.stringify(data) } })
   const click = (notification: Shown, action = '') => dispatch('notificationclick', { notification: { ...notification.options, tag: notification.options.tag, close: notification.close }, action })
-  return { push, click, shown, opened, fetch }
+  return { push, click, dispatch, subscribe, shown, opened, fetch }
 }
 
 const WATER = { title: 'Pense à boire 💧', body: '4 h sans boire.', url: '/hydratation', tag: 'hydration', token: 'jeton', actions: [{ action: 'drink:200', title: 'Petit verre · 20 cl' }] }
@@ -114,6 +116,25 @@ describe('notifications (service worker)', () => {
     await worker.push({ title: 'Courses', url: 'https://ailleurs.exemple/piege', tag: 'shopping' })
     await worker.click(worker.shown.at(-1)!)
     expect(worker.opened.at(-1)).toBe(`${ORIGIN}/courses`)
+  })
+})
+
+describe('abonnement renouvelé par le navigateur', () => {
+  const options = { userVisibleOnly: true, applicationServerKey: new ArrayBuffer(1) }
+
+  it('recrée l’abonnement avec les mêmes options', async () => {
+    const worker = loadWorker()
+    await worker.dispatch('pushsubscriptionchange', { oldSubscription: { options }, newSubscription: null })
+    expect(worker.subscribe).toHaveBeenCalledExactlyOnceWith(options)
+    worker.subscribe.mockRejectedValueOnce(new Error('refusé'))
+    await expect(worker.dispatch('pushsubscriptionchange', { oldSubscription: { options }, newSubscription: null })).resolves.toBeUndefined()
+  })
+
+  it('ne fait rien si le navigateur l’a déjà recréé, ou sans l’ancien abonnement', async () => {
+    const worker = loadWorker()
+    await worker.dispatch('pushsubscriptionchange', { oldSubscription: { options }, newSubscription: {} })
+    await worker.dispatch('pushsubscriptionchange', { oldSubscription: null, newSubscription: null })
+    expect(worker.subscribe).not.toHaveBeenCalled()
   })
 })
 

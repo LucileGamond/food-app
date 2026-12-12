@@ -647,6 +647,26 @@ isOneToOne: false
                   Relationships: [
                     
                   ]
+                },"push_log": {
+                  Row: {
+                    "created_at": string,"detail": string | null,"id": number,"kind": string,"profile_id": string,"result": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"detail"?: string | null,"id"?: never,"kind": string,"profile_id": string,"result": string
+                  }
+                  Update: {
+                    "created_at"?: string,"detail"?: string | null,"id"?: never,"kind"?: string,"profile_id"?: string,"result"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "push_log_profile_id_fkey"
+      columns: ["profile_id"]
+isOneToOne: false
+      referencedRelation: "profiles"
+      referencedColumns: ["id"]
+    }
+                  ]
                 },"push_subscriptions": {
                   Row: {
                     "auth": string,"created_at": string,"endpoint": string,"id": string,"p256dh": string,"profile_id": string,"user_agent": string | null
@@ -1168,6 +1188,9 @@ isOneToOne: false
 "save_plant":
 { Args: { "p_plant": Json,"p_plant_id"?: string,"p_rules": Json }; Returns: string
                            },
+"release_reminder":
+{ Args: { "p_kind": string,"p_profile_id": string }; Returns: undefined
+                           },
 "save_push_subscription":
 { Args: { "p_auth": string,"p_endpoint": string,"p_p256dh": string,"p_user_agent"?: string }; Returns: string
                            },
@@ -1179,6 +1202,9 @@ isOneToOne: false
                            },
 "save_weigh_in":
 { Args: { "p_measured_on": string,"p_previous_date"?: string,"p_weights": Json }; Returns: undefined
+                           },
+"send_test_notification":
+{ Args: never; Returns: boolean
                            },
 "set_knit_sections":
 { Args: { "p_steps": Json }; Returns: undefined

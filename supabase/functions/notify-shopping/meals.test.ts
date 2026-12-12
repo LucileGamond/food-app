@@ -30,7 +30,7 @@ describe('message du soir', () => {
   })
 })
 
-const device = (id: string): DeviceSubscription => ({ id, endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a' })
+const device = (id: string): DeviceSubscription => ({ id, profile_id: 'p', endpoint: `https://push.test/${id}`, p256dh: 'k', auth: 'a' })
 
 function setup(reminders: MealReminder[], subscriptions: Record<string, DeviceSubscription[]>) {
   return {
@@ -39,6 +39,8 @@ function setup(reminders: MealReminder[], subscriptions: Record<string, DeviceSu
     loadProfileSubscriptions: vi.fn(async (profile: string) => subscriptions[profile] ?? []),
     send: vi.fn<Deps['send']>(async () => 'sent'),
     deleteSubscriptions: vi.fn(async () => undefined),
+    releaseReminder: vi.fn<Deps['releaseReminder']>(async () => undefined),
+    wait: vi.fn(async () => undefined),
   } satisfies MealsNotifyDeps
 }
 
@@ -53,6 +55,13 @@ describe('envoi du rappel', () => {
     )
     expect(await notifyMeals(deps)).toEqual({ groups: 1, sent: 2, failed: 0, removed: 0 })
     expect(deps.send).toHaveBeenCalledWith(device('l1'), expect.objectContaining({ tag: 'repas-2026-11-16' }))
+  })
+
+  it('rend le rappel si aucun appareil ne l’a reçu', async () => {
+    const deps = setup([{ profileId: 'lucile', missing: 3, planEmpty: true }], { lucile: [device('l1')] })
+    deps.send.mockResolvedValue('failed')
+    expect(await notifyMeals(deps)).toMatchObject({ sent: 0, failed: 1 })
+    expect(deps.releaseReminder).toHaveBeenCalledWith('lucile', 'meals')
   })
 
   it('abonnement expiré : retiré', async () => {
